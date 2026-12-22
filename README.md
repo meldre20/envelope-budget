@@ -1,21 +1,95 @@
 # Envelope Budget
 
-Envelope Budget is a personal finance app in early development. The goal is to let you create unlimited budget envelopes, import bank transactions automatically, and review spending by category.
+A single-household budgeting app with a React frontend, an Axum API and
+PostgreSQL. Each month starts empty. Create an envelope with a spending limit,
+then record expenses against it. Amounts are stored in integer cents.
 
-The planned stack is Rust with Axum, PostgreSQL, and a React frontend written in TypeScript.
+## Start locally
 
-## UI preview
-
-From the repository root, run the following commands with Node.js and npm installed.
+Install Rust and Cargo, Node.js and npm, OpenSSL, Bash and Docker Compose v2.
+Run this from the repository root. The script tries to start Docker Desktop
+when the desktop-linux context is selected. For other contexts, start Docker first.
 
 ```sh
-cd frontend
-npm install
-npm run dev
+./start.sh
 ```
 
-Open the local address printed by Vite. For a standalone copy, run
-`npm run preview` and open `dist/preview.html` in a browser.
+Choose a unique household password at the first prompt.
+Open **http://localhost:3000** or **http://127.0.0.1:3000**. There is no username,
+public registration or default password. Anyone with the password shares
+full access to the same budget.
 
-The dashboard uses sample data. Expenses and new envelopes apply to the
-selected month and stay in browser storage. Use fictitious data only.
+The script generates the PostgreSQL password in `.env.db-password` and stores
+an Argon2id hash in `.env.owner-hash`. Both are ignored by Git. Keep the
+database password with the Compose volume. Changing that file does not change
+the password on an existing database. SQLx runs migrations at startup.
+
+Stop the app with Ctrl+C. Run `POSTGRES_PASSWORD="$(cat .env.db-password)" docker compose stop db`
+to stop PostgreSQL while retaining data. Run `./start.sh --reset-password`
+with the app stopped to replace the household password.
+
+## Goodbudget history
+
+1. Use [Export CSV](https://goodbudget.com/help/customize-your-goodbudget/export-transactions/) above the Goodbudget transactions list. Keep the file outside the repository.
+2. Sign in and open **Transactions → Import Goodbudget CSV**. Choose a UTF-8 CSV with Date, Name (or Payee), Envelope and Amount. Account, Notes and Type are optional. Use a decimal point for cents.
+3. Check the date order and expense sign first. Adjusting them resets individual selections. Review all pages, especially transfers, payments and fills. Clear the Spend checkbox for any row that should only appear in history.
+4. Select **Import history**. The view jumps to the newest imported month. Use the month picker to explore older entries.
+
+All rows are saved, including unchecked rows. Only checked expenses reduce
+envelope balances. Income and refunds appear in history without adjusting
+budget totals. New spending envelopes start at $0. Use Add envelope with
+the same name to assign the first limit. Existing nonzero budgets remain intact.
+
+A batch is applied atomically. Reimporting identical rows skips previously
+imported occurrences and keeps the original spending choices. Identical
+purchases within one file are preserved. Edited rows and manually entered
+expenses are not matched. Back up your database before large imports.
+Limits are 8 MiB of CSV, 50,000 rows and 12 MiB of JSON per request.
+Allow that request size in any reverse proxy.
+
+Run CSV tests with `node frontend/goodbudget.test.mjs` on Node 24 or later.
+
+## Development and tests
+
+For live reload, start the API with
+`APP_ORIGIN=http://127.0.0.1:5173 ./start.sh`, then run
+`cd frontend && npm run dev` in a second terminal. Open http://127.0.0.1:5173.
+Vite proxies /api to Rust. To view the separate offline demo, run
+`npm run preview` in frontend and open dist/preview.html as a local file.
+The demo uses browser storage. It never imports sample data into PostgreSQL.
+
+With the local Compose database running, run the following from the root.
+
+```sh
+DATABASE_URL="postgres://envelope:$(cat .env.db-password)@127.0.0.1:5432/envelope" cargo test
+```
+
+The SQLx test creates a separate test database and exercises the HTTP router
+including anonymous access, session handling, origin checks and persistence.
+Use a development PostgreSQL role with permission to create test databases.
+
+## Hosting
+
+Keep the local setup private. For hosting, build the frontend with
+`cd frontend && npm install && npm run build`. Run `cargo build --release`
+from the repository root. Supply the following environment variables to
+the server through a secret manager or protected service configuration.
+
+- `DATABASE_URL` points to a dedicated PostgreSQL database. Grant schema
+  migration and data access within that database only.
+- `OWNER_HASH` is the exact output of `cargo run --quiet -- hash-password`.
+  Preserve the dollar signs in the hash.
+- `APP_ORIGIN` is the exact HTTPS origin, e.g. `https://budget.example.org`
+  without a trailing slash. HTTPS enables Secure, host-only session cookies.
+
+Run `./target/release/envelope-budget` from the repository root. Put an HTTPS
+reverse proxy on the same host in front of 127.0.0.1:3000, preserve Origin,
+disable API caching and rate-limit login attempts per client. Keep database
+ports private. Serve only the app through the proxy, never the project directory
+or Vite dev server. Back up PostgreSQL before storing real financial data.
+
+Use one application process. Sessions expire after 12 hours or a restart.
+The server permits six login attempts per minute across the household.
+All budget reads and writes require a session. Writes also require the
+configured Origin and X-Budget header. The public frontend contains no
+household records. Bank sync and editing existing entries are not implemented.
