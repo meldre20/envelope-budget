@@ -1,0 +1,89 @@
+import {useEffect, useState} from 'react'
+import {Mail} from 'lucide-react'
+
+export type Entry = {name:string, amount:number, id:number, date:number, account?:string, notes?:string, envelope?:string, kind?:string}
+type Month = {
+  envelopes: {id:number, name:string, amount:number}[]
+  entries: Entry[]
+}
+
+export async function request(path:string, body?:object, signal?:AbortSignal) {
+  const response = await fetch('/api/'+path, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? {'Content-Type':'application/json','X-Budget':'1'} : {},
+    body: JSON.stringify(body),
+    signal,
+    cache:'no-store',
+  })
+  if (!response.ok) throw new Error(String(response.status))
+  return response
+}
+
+export function useBudget(month:string, demo:boolean) {
+  const [state,setState] = useState<'loading'|'ready'|'locked'|'error'>('loading')
+  const [data,setData] = useState<Month>({envelopes:[],entries:[]})
+  const [revision,setRevision] = useState(0)
+  function reload(){
+    setState('loading')
+    setRevision(n=>n+1)
+  }
+  function lock(){
+    setState('locked')
+    setData({envelopes:[],entries:[]})
+  }
+  useEffect(()=>{
+    if(demo)return
+    const controller=new AbortController()
+    request('budget/'+month,undefined,controller.signal)
+      .then(response=>response.json())
+      .then(result=>{
+        if(controller.signal.aborted)return
+        setData(result)
+        setState('ready')
+      }).catch(error=>{
+        if(controller.signal.aborted)return
+        if(error.message==='401')lock()
+        else setState('error')
+      })
+    return ()=>controller.abort()
+  },[month,revision,demo])
+  const ids=data.envelopes.map(e=>e.id)
+  const budget={
+    names:data.envelopes.map(e=>e.name),
+    limits:data.envelopes.map(e=>e.amount),
+    entries:data.entries.map(e=>({...e,id:ids.indexOf(e.id)}))
+  }
+  return {state,lock,reload,budget,ids}
+}
+
+export function SignIn({reload}:{reload:()=>void}){
+  const [error,setError]=useState('')
+  const [pending,setPending]=useState(false)
+  return <main className="signin"><article>
+    <strong><span><Mail/></span>Envelope</strong>
+    <h1>Sign in</h1>
+    <p>Enter your household password to open your budget.</p>
+    <form onSubmit={async event=>{
+      event.preventDefault()
+      const password=new FormData(event.currentTarget).get('password')
+      setPending(true)
+      try {
+        await request('login',{password})
+        reload()
+      }catch(e){
+        const code=(e as Error).message
+        const messages: Record<string,string> = {
+          '401': 'Incorrect password.',
+          '403': 'The server rejected this request. Check that the site address matches APP_ORIGIN.',
+          '429': 'Too many attempts. Try again in a minute.',
+        }
+        setError(messages[code] ?? 'Could not sign in. Check your connection and server configuration.')
+        setPending(false)
+      }
+    }}>
+      <label>Password<input type="password" name="password" autoComplete="current-password" required autoFocus/></label>
+      {error&&<p role="alert">{error}</p>}
+      <button className="primary" disabled={pending}>{pending?'Signing in…':'Sign in'}</button>
+    </form>
+  </article></main>
+}

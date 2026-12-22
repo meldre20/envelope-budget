@@ -87,3 +87,25 @@ h1{width:100%;font-size:27px}
 article{padding:17px 14px 8px}
 h2{font-size:17px}
 }
+.signin{width:min(410px,92%);margin:12vh auto}
+.signin article{padding:32px}
+.signin h1{margin-top:32px}
+.signin p{line-height:1.5}
+.signin .primary{width:100%;margin-top:22px}
+.logout{margin-left:auto;color:#125c4b}
+[role=alert]{color:#a52c20}
+button:disabled{opacity:.6;cursor:wait}
+.historyTools,.options{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0}
+.historyTools input{width:auto;margin:0}
+.importButton{color:#165c4c;border:1px solid #c7ded4;padding:11px;border-radius:9px}
+.importer{width:min(790px,95%);max-height:90dvh}
+.importer p{line-height:1.45}
+.options label{margin:0;flex:1;min-width:165px}
+.csv{max-height:35vh;overflow:auto;margin-bottom:16px}
+.csv table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}
+.csv th{position:sticky;top:0;background:#eff5f1}
+.csv td,.csv th{padding:9px 6px;border-bottom:1px solid #e7ede9}
+.csv td:nth-child(2),.csv td:last-child{white-space:nowrap}
+.csv td:nth-child(3),.csv td:nth-child(4){overflow-wrap:anywhere;min-width:95px}
+.csv small{display:block;color:#61716b;margin-top:4px}
+.csv input{width:16px;height:16px;accent-color:#125c4b;margin:auto}
