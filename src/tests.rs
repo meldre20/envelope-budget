@@ -53,7 +53,7 @@ async fn private_budget(db: PgPool) {
         cookie: "budget_session",
         sessions: Default::default(),
     });
-    let envelope = json!({"name":"Food","amount":50000,"month":"2026-02"});
+    let envelope = json!({"name":"Food","amount":0,"month":"2026-02"});
     send(&router, "budget/2026-02", Value::Null, "", ORIGIN, 401).await;
     send(&router, "envelopes", envelope.clone(), "", ORIGIN, 401).await;
     send(&router, "expenses", json!({}), "", ORIGIN, 401).await;
@@ -93,6 +93,11 @@ async fn private_budget(db: PgPool) {
     let id = read(&router, cookie).await["envelopes"][0]["id"]
         .as_i64()
         .unwrap();
+    let funding = json!({"month":"2026-02","cash":65000,"revision":0,"envelopes":[{"id":id,"spent":0,"remaining":50000}]});
+    send(&router, "funding", funding.clone(), "", ORIGIN, 401).await;
+    send(&router, "funding", funding.clone(), cookie, ORIGIN, 204).await;
+    send(&router, "funding", funding, cookie, ORIGIN, 409).await;
+    assert_eq!(read(&router, cookie).await["funds"], 65000);
     let mut purchase = json!({"id":id,"month":"2026-02","date":29,"amount":1234,"name":"Market"});
     send(&router, "expenses", purchase.clone(), cookie, ORIGIN, 400).await;
     purchase["date"] = json!(28);

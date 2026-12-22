@@ -3,6 +3,8 @@ import {Mail} from 'lucide-react'
 
 export type Entry = {name:string, amount:number, id:number, date:number, account?:string, notes?:string, envelope?:string, kind?:string, details?:string}
 type Month = {
+  funds:number|null
+  revision:number
   envelopes: {id:number, name:string, amount:number}[]
   entries: Entry[]
 }
@@ -27,7 +29,7 @@ export async function request(path:string, body?:object, signal?:AbortSignal) {
 
 export function useBudget(month:string, demo:boolean) {
   const [state,setState] = useState<'loading'|'ready'|'locked'|'error'>('loading')
-  const [data,setData] = useState<Month>({envelopes:[],entries:[]})
+  const [data,setData] = useState<Month>({funds:null,revision:0,envelopes:[],entries:[]})
   const [revision,setRevision] = useState(0)
   function reload(){
     setState('loading')
@@ -35,7 +37,7 @@ export function useBudget(month:string, demo:boolean) {
   }
   function lock(){
     setState('locked')
-    setData({envelopes:[],entries:[]})
+    setData({funds:null,revision:0,envelopes:[],entries:[]})
   }
   useEffect(()=>{
     if(demo)return
@@ -55,11 +57,12 @@ export function useBudget(month:string, demo:boolean) {
   },[month,revision,demo])
   const ids=data.envelopes.map(e=>e.id)
   const budget={
+    funds:data.funds,
     names:data.envelopes.map(e=>e.name),
     limits:data.envelopes.map(e=>e.amount),
     entries:data.entries.map(e=>({...e,id:ids.indexOf(e.id)}))
   }
-  return {state,lock,reload,budget,ids}
+  return {state,lock,reload,budget,ids,revision:data.revision}
 }
 
 export function SignIn({reload}:{reload:()=>void}){

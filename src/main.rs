@@ -99,6 +99,10 @@ fn routes(app: App) -> Router {
         .route("/expenses", post(budget::expense))
         .layer(DefaultBodyLimit::max(4096))
         .route(
+            "/funding",
+            post(budget::fund).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
             "/imports/goodbudget",
             post(import::save).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )

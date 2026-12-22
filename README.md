@@ -1,8 +1,7 @@
 # Envelope Budget
 
 A single-household budgeting app with a React frontend, an Axum API and
-PostgreSQL. Each month starts empty. Create an envelope with a spending limit,
-then record expenses against it. Amounts are stored in integer cents.
+PostgreSQL. Each month starts empty. Enter your available money, assign it to envelopes and record expenses. Amounts are stored in integer cents.
 
 ## Start locally
 
@@ -28,6 +27,24 @@ Stop the app with Ctrl+C. Run `POSTGRES_PASSWORD="$(cat .env.db-password)" docke
 to stop PostgreSQL while retaining data. Run `./start.sh --reset-password`
 with the app stopped to replace the household password.
 
+## Money and envelopes
+
+1. Choose a month. If importing existing expenses already reflected in your balance, import them first.
+2. Select **Set balance** and enter the cash you have now, including money already set aside. An unset balance stays blank until you enter it.
+3. Create envelopes on the Envelopes tab. Select **Assign money** and enter the amount you want remaining in each envelope. You can leave cash unassigned.
+4. Record a purchase. It reduces both your cash balance and the selected envelope. Moving money between envelopes leaves cash unchanged.
+
+For example, with $1,000 on hand, assigning $300 to groceries leaves $700
+unassigned. Spending $40 on groceries leaves $960 in cash, $260 in groceries
+and $700 unassigned. If an envelope goes negative, the shortfall reduces
+unassigned cash. Saving new assignments covers past spending first.
+
+The balance is manual and monthly. There is no automatic rollover or bank
+balance sync. After a deposit, update **Money I have** to the new current
+balance. Existing expenses are included when setting the balance. Any expenses
+added later, including backdated imports, reduce it. History-only rows have no
+effect. Run the calculation tests with `node frontend/balances.test.mjs`.
+
 ## Goodbudget history
 
 1. Use [Export CSV](https://goodbudget.com/help/customize-your-goodbudget/export-transactions/) above the Goodbudget transactions list. Keep the file outside the repository.
@@ -38,8 +55,7 @@ with the app stopped to replace the household password.
 
 All rows are saved, including unchecked rows. Only checked expenses reduce
 envelope balances. Income and refunds appear in history without adjusting
-budget totals. New spending envelopes start at $0. Use Add envelope with
-the same name to assign the first limit. Existing nonzero budgets remain intact.
+budget totals. New spending envelopes start at $0. Use **Assign money** to fill them. Imports preserve existing assignments.
 
 A batch is applied atomically. Reimporting identical rows skips previously
 imported occurrences and keeps the original spending choices. Identical

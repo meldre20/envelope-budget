@@ -27,6 +27,8 @@ struct Expense {
 }
 #[derive(Serialize)]
 pub struct Budget {
+    funds: Option<i64>,
+    revision: i64,
     envelopes: Vec<Envelope>,
     entries: Vec<Expense>,
 }
@@ -69,6 +71,12 @@ pub async fn read(
         .execute(&mut *tx)
         .await
         .map_err(failure)?;
+    let funding: Option<(i64, i64)> =
+        sqlx::query_as("SELECT funds_cents, revision FROM monthly_funds WHERE period=$1")
+            .bind(date)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failure)?;
     let envelopes = sqlx::query_as(
         "SELECT id,name,limit_cents AS amount FROM envelopes WHERE period=$1 ORDER BY id",
     )
@@ -95,7 +103,12 @@ pub async fn read(
     .await
     .map_err(failure)?;
     tx.commit().await.map_err(failure)?;
-    Ok(Json(Budget { envelopes, entries }))
+    Ok(Json(Budget {
+        envelopes,
+        entries,
+        funds: funding.map(|f| f.0),
+        revision: funding.map_or(0, |f| f.1),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -110,7 +123,7 @@ impl Input {
     fn validate(&self) -> Result<NaiveDate, Error> {
         if !(1..=256).contains(&self.name.trim().chars().count())
             || self.name.contains('\0')
-            || !(1..=9_999_999_900).contains(&self.amount)
+            || !(0..=9_999_999_900).contains(&self.amount)
         {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -123,20 +136,16 @@ pub async fn envelope(
     Json(input): Json<Input>,
 ) -> Result<StatusCode, Error> {
     let date = input.validate()?;
-    let result = sqlx::query(
-        "INSERT INTO envelopes(period,name,limit_cents) VALUES($1,$2,$3)
-    ON CONFLICT (period,lower(name)) DO UPDATE SET limit_cents=excluded.limit_cents
-    WHERE envelopes.limit_cents=0",
-    )
-    .bind(date)
-    .bind(input.name.trim())
-    .bind(input.amount)
-    .execute(&app.db)
-    .await
-    .map_err(failure)?;
-    if result.rows_affected() == 0 {
-        return Err(StatusCode::CONFLICT);
+    // New envelopes are empty. All funding changes go through one atomic operation.
+    if input.amount != 0 {
+        return Err(StatusCode::BAD_REQUEST);
     }
+    sqlx::query("INSERT INTO envelopes(period,name,limit_cents) VALUES($1,$2,0)")
+        .bind(date)
+        .bind(input.name.trim())
+        .execute(&app.db)
+        .await
+        .map_err(failure)?;
     Ok(StatusCode::CREATED)
 }
 
@@ -146,7 +155,7 @@ pub async fn expense(
 ) -> Result<StatusCode, Error> {
     use chrono::Datelike;
     let month = input.validate()?;
-    if input.name.trim().chars().count() > 45 {
+    if input.amount == 0 || input.name.trim().chars().count() > 45 {
         return Err(StatusCode::BAD_REQUEST);
     }
     let day = input.date.ok_or(StatusCode::BAD_REQUEST)?;
@@ -175,4 +184,127 @@ fn checks_months() {
     assert!(period("2026-02").is_ok());
     assert!(period("2026-13").is_err());
     assert!(period("2026-2").is_err());
+}
+
+#[derive(Deserialize)]
+pub struct Funding {
+    month: String,
+    revision: i64,
+    cash: i64,
+    envelopes: Vec<Allocation>,
+}
+
+#[derive(Deserialize)]
+struct Allocation {
+    id: i32,
+    spent: i64,
+    remaining: i64,
+}
+
+impl Funding {
+    fn total(&self) -> Result<i64, Error> {
+        if !(0..=9_999_999_900).contains(&self.cash) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let mut available = self.cash;
+        let mut total = self.cash;
+        for a in &self.envelopes {
+            if a.spent < 0
+                || a.remaining < 0
+                || a.remaining > available
+                || a.spent > 9_999_999_900 - a.remaining
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            available -= a.remaining;
+            total = total.checked_add(a.spent).ok_or(StatusCode::BAD_REQUEST)?;
+        }
+        Ok(total)
+    }
+}
+
+pub async fn fund(State(app): State<App>, Json(input): Json<Funding>) -> Result<StatusCode, Error> {
+    let month = period(&input.month)?;
+    let total = input.total()?;
+    let mut tx = app.db.begin().await.map_err(failure)?;
+    // Reject stale edits instead of replacing another browser's allocations.
+    let saved = sqlx::query(
+        "INSERT INTO monthly_funds(period,funds_cents,revision) VALUES ($1,$2,1)
+         ON CONFLICT (period) DO UPDATE SET funds_cents=excluded.funds_cents,
+         revision=monthly_funds.revision+1 WHERE monthly_funds.revision=$3
+         RETURNING revision",
+    )
+    .bind(month)
+    .bind(total)
+    .bind(input.revision)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(failure)?;
+    if saved.is_none() {
+        return Err(StatusCode::CONFLICT);
+    }
+    let current: Vec<(i32, i64)> = sqlx::query_as(
+        "SELECT e.id,
+            (COALESCE((SELECT sum(x.amount_cents) FROM expenses x WHERE x.envelope_id=e.id),0)
+            - COALESCE((SELECT sum(h.cents) FROM goodbudget_history h
+                WHERE h.spending AND h.posted>=e.period AND h.posted<e.period+interval '1 month'
+                AND lower(h.envelope)=lower(e.name)),0))::bigint
+         FROM envelopes e WHERE e.period=$1 ORDER BY e.id FOR UPDATE",
+    )
+    .bind(month)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(failure)?;
+    if current.len() != input.envelopes.len()
+        || current
+            .iter()
+            .zip(&input.envelopes)
+            .any(|(&(id, spent), a)| id != a.id || spent != a.spent)
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    let ids: Vec<_> = input.envelopes.iter().map(|a| a.id).collect();
+    let amounts: Vec<_> = input
+        .envelopes
+        .iter()
+        .map(|a| a.spent + a.remaining)
+        .collect();
+    sqlx::query(
+        "UPDATE envelopes e SET limit_cents=v.amount
+        FROM unnest($1::integer[], $2::bigint[]) AS v(id,amount) WHERE e.id=v.id AND e.period=$3",
+    )
+    .bind(ids)
+    .bind(amounts)
+    .bind(month)
+    .execute(&mut *tx)
+    .await
+    .map_err(failure)?;
+    tx.commit().await.map_err(failure)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[test]
+fn funding_uses_current_cash_and_rejects_overassignment() {
+    let mut funding = Funding {
+        month: "2026-12".into(),
+        revision: 0,
+        cash: 10000,
+        envelopes: vec![
+            Allocation {
+                id: 1,
+                spent: 1500,
+                remaining: 7000,
+            },
+            Allocation {
+                id: 2,
+                spent: 500,
+                remaining: 3000,
+            },
+        ],
+    };
+    assert_eq!(funding.total(), Ok(12000));
+    funding.envelopes[0].remaining += 1;
+    assert_eq!(funding.total(), Err(StatusCode::BAD_REQUEST));
+    funding.envelopes[0].remaining = -1;
+    assert_eq!(funding.total(), Err(StatusCode::BAD_REQUEST));
 }

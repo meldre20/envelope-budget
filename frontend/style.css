@@ -109,3 +109,16 @@ button:disabled{opacity:.6;cursor:wait}
 .csv td:nth-child(3),.csv td:nth-child(4){overflow-wrap:anywhere;min-width:95px}
 .csv small{display:block;color:#61716b;margin-top:4px}
 .csv input{width:16px;height:16px;accent-color:#125c4b;margin:auto}
+.hero .primary{align-self:flex-start;margin:15px 0 21px;padding:10px 15px}
+.fundBar,.fundTotals{display:flex;gap:30px;align-items:center;background:#deefe6;border-radius:14px;padding:19px;margin-bottom:18px;flex-wrap:wrap}
+.fundBar b,.fundTotals b{display:block;font-size:20px;margin-top:5px}
+.funding{width:min(500px,94%);max-height:92dvh}
+.funding p{line-height:1.45}
+.fundTotals{justify-content:space-between;gap:10px;margin:12px 0}
+.fundRows{max-height:34dvh;overflow:auto;margin-bottom:16px}
+.fundRows label{display:flex;align-items:center;gap:10px;margin:0;padding:10px 2px;border-top:1px solid #e1e6df;overflow-wrap:anywhere}
+.fundRows small{display:block;margin-top:4px;color:#687870}
+.fundRows input{width:125px;flex:none;text-align:right;margin:0 0 0 auto}
+.funding .primary{width:100%}
+b.negative,.numbers b.negative{color:#a52c20}
+@media(max-width:540px){.fundBar{gap:14px;justify-content:space-between}.fundBar button{width:100%}.funding{padding:17px}}
