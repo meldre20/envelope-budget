@@ -1,4 +1,4 @@
-use crate::{budget::failure, App, Error};
+use crate::App;
 use axum::{extract::State, http::StatusCode, Json};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ pub struct Row {
     kind: String,
     cents: i64,
     spending: bool,
+    #[serde(default)]
+    details: String,
 }
 
 impl Row {
@@ -28,65 +30,149 @@ impl Row {
                 .iter()
                 .all(|s| s.chars().count() <= 256 && !s.contains('\0'))
             && self.notes.len() <= 8192
+            && self.details.len() <= 8192
+            && !self.details.contains('\0')
             && !self.notes.contains('\0')
             && (!self.spending || (self.cents < 0 && !self.envelope.trim().is_empty()))
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub struct Summary {
-    imported: u64,
-    duplicates: u64,
+    imported: i64,
+    duplicates: i64,
+    new_envelopes: i64,
+    manual_matches: i64,
+    changed_choices: i64,
+}
+
+type Problem = (StatusCode, String);
+fn database(stage: &'static str) -> impl Fn(sqlx::Error) -> Problem {
+    move |err| {
+        let code = err
+            .as_database_error()
+            .and_then(|e| e.code())
+            .map(|s| s.into_owned())
+            .unwrap_or_else(|| "connection or driver error".into());
+        let message = format!("Goodbudget: {stage} failed ({code}).");
+        eprintln!("{message}");
+        (StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
 }
 
 pub async fn save(
     State(app): State<App>,
     Json(rows): Json<Vec<Row>>,
-) -> Result<Json<Summary>, Error> {
-    if rows.is_empty() || rows.len() > 50000 || !rows.iter().all(Row::valid) {
-        return Err(StatusCode::BAD_REQUEST);
+) -> Result<Json<Summary>, Problem> {
+    process(app, rows, false).await
+}
+
+pub async fn preview(
+    State(app): State<App>,
+    Json(rows): Json<Vec<Row>>,
+) -> Result<Json<Summary>, Problem> {
+    process(app, rows, true).await
+}
+
+async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary>, Problem> {
+    if rows.is_empty() || rows.len() > 50000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Goodbudget: expected 1–50,000 transactions.".into(),
+        ));
     }
-    let input = serde_json::to_string(&rows).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let mut tx = app.db.begin().await.map_err(failure)?;
-    // Preserve repeated purchases within a file. The review choice isn't part
-    // of the identity, so reimporting cannot double count a prior decision.
-    let imported = sqlx::query(
+    if let Some(index) = rows.iter().position(|r| !r.valid()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Goodbudget: invalid data in record {}.", index + 2),
+        ));
+    }
+    let input = serde_json::to_string(&rows)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Goodbudget: invalid input.".into()))?;
+    let mut tx = app.db.begin().await.map_err(database("connection"))?;
+    // Both paths use the same ephemeral rows. Preserve the original fingerprint
+    // format, including occurrence numbers for identical purchases.
+    sqlx::query(
         r#"
-        WITH source AS (
-            SELECT item, ord, sha256(convert_to((item - 'spending')::text, 'UTF8')) AS fingerprint
-            FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS src(item, ord)
+        CREATE TEMP TABLE gb_batch ON COMMIT DROP AS
+        WITH src AS (
+            SELECT item, ord,
+              sha256(convert_to((item - 'spending' - 'details')::text, 'UTF8')) AS fingerprint
+            FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS input(item,ord)
         )
+        SELECT (item->>'posted')::date AS posted, item->>'name' AS name,
+               item->>'account' AS account, item->>'envelope' AS envelope,
+               item->>'notes' AS notes, item->>'kind' AS kind,
+               (item->>'cents')::bigint AS cents, (item->>'spending')::boolean AS spending,
+               item->>'details' AS details, fingerprint,
+               (row_number() OVER (PARTITION BY fingerprint ORDER BY ord))::integer AS occurrence
+        FROM src
+    "#,
+    )
+    .bind(input)
+    .execute(&mut *tx)
+    .await
+    .map_err(database("preparing records"))?;
+    let mut summary: Summary = sqlx::query_as(
+        r#"
+        SELECT count(*) FILTER (WHERE h.id IS NULL) AS imported,
+               count(h.id) AS duplicates,
+               count(DISTINCT (date_trunc('month',b.posted::timestamp),lower(b.envelope)))
+                 FILTER (WHERE h.id IS NULL AND b.spending AND e.id IS NULL) AS new_envelopes,
+               count(*) FILTER (WHERE h.id IS NULL AND b.spending AND EXISTS (
+                 SELECT 1 FROM expenses x WHERE x.envelope_id=e.id
+                 AND x.day=extract(day FROM b.posted) AND x.amount_cents=-b.cents
+                 AND lower(x.merchant)=lower(b.name))) AS manual_matches,
+               count(*) FILTER (WHERE h.spending<>b.spending) AS changed_choices
+        FROM gb_batch b
+        LEFT JOIN goodbudget_history h USING (fingerprint,occurrence)
+        LEFT JOIN envelopes e ON e.period=date_trunc('month',b.posted::timestamp)::date
+           AND lower(e.name)=lower(b.envelope)
+    "#,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database("checking existing transactions"))?;
+    if preview {
+        tx.rollback().await.map_err(database("ending preview"))?;
+        return Ok(Json(summary));
+    }
+    // Backfill previously discarded split metadata, without changing prior choices.
+    sqlx::query(
+        "UPDATE goodbudget_history h SET details=b.details FROM gb_batch b
+      WHERE h.fingerprint=b.fingerprint AND h.occurrence=b.occurrence
+      AND h.details='' AND b.details<>''",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(database("restoring details"))?;
+    let inserted = sqlx::query(
+        r#"
         INSERT INTO goodbudget_history
-            (posted,name,account,envelope,notes,kind,cents,spending,fingerprint,occurrence)
-        SELECT (item->>'posted')::date, item->>'name', item->>'account',
-               item->>'envelope', item->>'notes', item->>'kind',
-               (item->>'cents')::bigint, (item->>'spending')::boolean, fingerprint,
-               row_number() OVER (PARTITION BY fingerprint ORDER BY ord)
-        FROM source ORDER BY fingerprint, ord
+          (posted,name,account,envelope,notes,kind,cents,spending,details,fingerprint,occurrence)
+        SELECT posted,name,account,envelope,notes,kind,cents,spending,details,fingerprint,occurrence
+        FROM gb_batch ORDER BY fingerprint,occurrence
         ON CONFLICT (fingerprint,occurrence) DO NOTHING
     "#,
     )
-    .bind(&input)
     .execute(&mut *tx)
     .await
-    .map_err(failure)?
+    .map_err(database("saving history"))?
     .rows_affected();
-    if imported > 0 {
-        sqlx::query(
-            r#"
-            INSERT INTO envelopes(period,name,limit_cents)
-            SELECT DISTINCT date_trunc('month',posted::timestamp)::date,envelope,0
-            FROM goodbudget_history WHERE spending
-            ORDER BY 1,2 ON CONFLICT DO NOTHING
-        "#,
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(failure)?;
-    }
-    tx.commit().await.map_err(failure)?;
-    Ok(Json(Summary {
-        imported,
-        duplicates: rows.len() as u64 - imported,
-    }))
+    summary.imported = inserted as i64;
+    summary.duplicates = rows.len() as i64 - summary.imported;
+    sqlx::query(
+        r#"
+        INSERT INTO envelopes(period,name,limit_cents)
+        SELECT DISTINCT date_trunc('month',h.posted::timestamp)::date,h.envelope,0::bigint
+        FROM gb_batch b JOIN goodbudget_history h USING(fingerprint,occurrence)
+        WHERE h.spending
+        ORDER BY 1,2 ON CONFLICT DO NOTHING
+    "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(database("creating monthly envelopes"))?;
+    tx.commit().await.map_err(database("commit"))?;
+    Ok(Json(summary))
 }

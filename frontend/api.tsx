@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react'
 import {Mail} from 'lucide-react'
 
-export type Entry = {name:string, amount:number, id:number, date:number, account?:string, notes?:string, envelope?:string, kind?:string}
+export type Entry = {name:string, amount:number, id:number, date:number, account?:string, notes?:string, envelope?:string, kind?:string, details?:string}
 type Month = {
   envelopes: {id:number, name:string, amount:number}[]
   entries: Entry[]
@@ -15,7 +15,13 @@ export async function request(path:string, body?:object, signal?:AbortSignal) {
     signal,
     cache:'no-store',
   })
-  if (!response.ok) throw new Error(String(response.status))
+  if (!response.ok) {
+    if(path.startsWith('imports/') && [400,500].includes(response.status)){
+      const message=await response.text()
+      if(message.startsWith('Goodbudget:'))throw new Error(message)
+    }
+    throw new Error(String(response.status))
+  }
   return response
 }
 

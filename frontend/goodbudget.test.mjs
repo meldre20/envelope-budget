@@ -25,3 +25,16 @@ test('reject malformed records before saving',()=>{
   for(const line of ['02/29/2026,Food,Cash,Shop,,-5','01/10/2026,Food,Cash,Shop,,1.001','01/10/2026,Food,Cash,Shop,"bad,-5','01/10/2026,Food,Cash,Shop,-5'])
     assert.throws(()=>parseGoodbudget(head+line))
 })
+
+test('Goodbudget funding details and custom transfer names',async()=>{
+  const {allocations}=await import('./goodbudget.ts')
+  const csv='Date,Envelope,Account,Name,Notes,"Check #",Amount,Status,Details\n'+
+    '12/22/2026,,Checking,Deposit,,,100.00,,Food|75.00||Savings|25.00\n'+
+    '12/22/2026,[Available],,Custom move,,,-10.00,,\n'+
+    '12/22/2026,Food,,Custom move,,,10.00,,\n'+
+    '12/22/2026,Food,Checking,Shop,,,-10.00,,'
+  const rows=parseGoodbudget(csv)
+  assert.deepEqual(allocations(rows[0]),[{name:'Food',cents:7500},{name:'Savings',cents:2500}])
+  assert.deepEqual(rows.map(r=>r.spending),[false,false,false,true])
+  assert.equal(rows.filter(r=>r.transfer).length,2)
+})

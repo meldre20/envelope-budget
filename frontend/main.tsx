@@ -131,7 +131,7 @@ export function App(){
             {notice&&<p role="status">{notice}</p>}
           </>}
           {page===2&&<label className="search"><Search size={18}/><input placeholder="Search merchant or envelope" value={query} onChange={e=>setQuery(e.target.value)}/></label>}
-          {filtered.slice(0,page?undefined:5).map((e,i)=><div className="tx" key={i}>{badge(e.id)}<div>{e.name}<small>{[names[e.id]||e.envelope,e.account,e.kind,e.id<0?'History only':'',label.slice(0,3)+' '+e.date].filter(Boolean).join(' · ')}</small>{page===2&&e.notes&&<small>{e.notes}</small>}</div><b>{e.amount>0?'−':e.amount<0?'+':''}{money(Math.abs(e.amount))}</b></div>)}
+          {filtered.slice(0,page?undefined:5).map((e,i)=><div className="tx" key={i}>{badge(e.id)}<div>{e.name}<small>{[names[e.id]||e.envelope,e.account,e.kind,e.id<0?'History only':'',label.slice(0,3)+' '+e.date].filter(Boolean).join(' · ')}</small>{page===2&&e.notes&&<small>{e.notes}</small>}{page===2&&e.details&&<small>{e.details.split('||').join(' · ').replaceAll('|',' $')}</small>}</div><b>{e.amount>0?'−':e.amount<0?'+':''}{money(Math.abs(e.amount))}</b></div>)}
           {!filtered.length&&<p>{query?'No matching transactions.':'No transactions this month.'}</p>}
         </article>}
       </div>

@@ -105,6 +105,26 @@ async fn private_budget(db: PgPool) {
     let mut other = expense.clone();
     other["envelope"] = json!("Travel");
     let batch = json!([expense, expense, credit, other]);
+    let check = send(
+        &router,
+        "imports/goodbudget/preview",
+        batch.clone(),
+        cookie,
+        ORIGIN,
+        200,
+    )
+    .await;
+    let summary: Value =
+        serde_json::from_slice(&to_bytes(check.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(summary["imported"], 4);
+    assert_eq!(summary["new_envelopes"], 1);
+    assert_eq!(
+        read(&router, cookie).await["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     for count in [4, 0] {
         let result = send(
             &router,
@@ -186,4 +206,56 @@ fn hosted_origin_stays_exact() {
     assert!(allowed_origin(hosted, hosted));
     assert!(!allowed_origin(hosted, ORIGIN));
     assert!(!allowed_origin(hosted, "http://localhost:3000"));
+}
+
+// Optional local check. The pool is closed before requests, so nothing can be written.
+#[tokio::test]
+#[ignore = "requires GOODBUDGET_CSV and Node.js with TypeScript support"]
+async fn validate_local_export() {
+    let output=std::process::Command::new("node").args(["--input-type=module","-e",r#"
+        import {readFileSync} from 'node:fs'
+        import {parseGoodbudget} from './frontend/goodbudget.ts'
+        process.stdout.write(JSON.stringify(parseGoodbudget(readFileSync(process.env.GOODBUDGET_CSV,'utf8'))))
+    "#]).output().unwrap();
+    assert!(output.status.success());
+    let rows: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let db = PgPool::connect_lazy("postgres://localhost/test").unwrap();
+    db.close().await;
+    let salt = SaltString::generate(&mut rand_core::OsRng);
+    let password = "local-test";
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .unwrap()
+        .to_string();
+    let router = routes(App {
+        db,
+        hash,
+        origin: ORIGIN.into(),
+        cookie: "budget_session",
+        sessions: Default::default(),
+    });
+    let login = send(
+        &router,
+        "login",
+        json!({"password":password}),
+        "",
+        ORIGIN,
+        200,
+    )
+    .await;
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    for path in ["imports/goodbudget/preview", "imports/goodbudget"] {
+        let response = send(&router, path, rows.clone(), cookie, ORIGIN, 500).await;
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert!(body.starts_with(b"Goodbudget: connection failed"));
+    }
+    println!(
+        "All {} records passed request decoding and validation",
+        rows.as_array().unwrap().len()
+    );
 }

@@ -23,6 +23,7 @@ struct Expense {
     notes: String,
     envelope: String,
     kind: String,
+    details: String,
 }
 #[derive(Serialize)]
 pub struct Budget {
@@ -45,7 +46,15 @@ pub(crate) fn failure(e: sqlx::Error) -> Error {
     {
         StatusCode::CONFLICT
     } else {
-        eprintln!("Database operation failed");
+        if let Some(db) = e.as_database_error() {
+            eprintln!(
+                "Database operation failed, SQLSTATE {:?}, constraint {:?}",
+                db.code(),
+                db.constraint()
+            );
+        } else {
+            eprintln!("Database operation failed, no SQLSTATE");
+        }
         StatusCode::INTERNAL_SERVER_ERROR
     }
 }
@@ -70,12 +79,12 @@ pub async fn read(
     let entries = sqlx::query_as(
         "SELECT x.envelope_id AS id, x.merchant AS name,
                 x.amount_cents AS amount, x.day AS date, '' AS account,
-                '' AS notes, e.name AS envelope, '' AS kind, x.id::bigint AS sequence
+                '' AS notes, e.name AS envelope, '' AS kind, x.id::bigint AS sequence, '' AS details
          FROM expenses x JOIN envelopes e ON e.id=x.envelope_id
          WHERE e.period=$1
          UNION ALL
          SELECT coalesce(e.id,-1), h.name, -h.cents, extract(day FROM h.posted)::integer,
-                h.account,h.notes,h.envelope,h.kind,h.id
+                h.account,h.notes,h.envelope,h.kind,h.id,h.details
          FROM goodbudget_history h LEFT JOIN envelopes e
            ON h.spending AND e.period=$1 AND lower(e.name)=lower(h.envelope)
          WHERE h.posted >= $1 AND h.posted < $1::date + interval '1 month'

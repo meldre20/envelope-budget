@@ -102,6 +102,10 @@ fn routes(app: App) -> Router {
             "/imports/goodbudget",
             post(import::save).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
+        .route(
+            "/imports/goodbudget/preview",
+            post(import::preview).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require))
         .route(
             "/login",

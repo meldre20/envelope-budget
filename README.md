@@ -31,9 +31,10 @@ with the app stopped to replace the household password.
 ## Goodbudget history
 
 1. Use [Export CSV](https://goodbudget.com/help/customize-your-goodbudget/export-transactions/) above the Goodbudget transactions list. Keep the file outside the repository.
-2. Sign in and open **Transactions → Import Goodbudget CSV**. Choose a UTF-8 CSV with Date, Name (or Payee), Envelope and Amount. Account, Notes and Type are optional. Use a decimal point for cents.
+2. Sign in and open **Transactions → Import Goodbudget CSV**. Choose a UTF-8 CSV with Date, Name (or Payee), Envelope and Amount. Account, Notes, Type and Details are optional. Use a decimal point for cents.
 3. Check the date order and expense sign first. Adjusting them resets individual selections. Review all pages, especially transfers, payments and fills. Clear the Spend checkbox for any row that should only appear in history.
-4. Select **Import history**. The view jumps to the newest imported month. Use the month picker to explore older entries.
+4. Select **Check database**. This stages records in a temporary table and rolls back the preview. Review the number of new monthly envelopes, existing imports and possible overlaps with manual expenses. No transactions are saved during this check.
+5. Select **Import history**. The view jumps to the newest imported month. Use the month picker to explore older entries.
 
 All rows are saved, including unchecked rows. Only checked expenses reduce
 envelope balances. Income and refunds appear in history without adjusting
@@ -42,12 +43,17 @@ the same name to assign the first limit. Existing nonzero budgets remain intact.
 
 A batch is applied atomically. Reimporting identical rows skips previously
 imported occurrences and keeps the original spending choices. Identical
-purchases within one file are preserved. Edited rows and manually entered
-expenses are not matched. Back up your database before large imports.
+purchases within one file are preserved. Edited rows can count as new. A manual expense with the same date, envelope,
+merchant and amount triggers a warning. Resolve overlaps in a copy of the CSV
+before saving. The importer preserves funding splits as transaction details
+without inferring monthly spending limits. Balanced envelope movements with
+matching dates and names but no account default to history only. Back up your database before large imports.
 Limits are 8 MiB of CSV, 50,000 rows and 12 MiB of JSON per request.
 Allow that request size in any reverse proxy.
 
-Run CSV tests with `node frontend/goodbudget.test.mjs` on Node 24 or later.
+Database errors show the failed stage and PostgreSQL code when available.
+The database user needs permission to create temporary tables. Restart the
+app after upgrades to apply migrations. Run CSV tests with `node frontend/goodbudget.test.mjs` on Node 24 or later.
 
 ## Development and tests
 

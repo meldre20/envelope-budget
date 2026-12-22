@@ -1,6 +1,6 @@
 export type Row = {
   posted:string, name:string, account:string, envelope:string, notes:string,
-  kind:string, cents:number, spending:boolean
+  kind:string, cents:number, spending:boolean, details?:string, transfer?:boolean
 }
 
 // Keep quoted commas, line breaks and doubled quotes in exported notes.
@@ -61,7 +61,8 @@ export function parseGoodbudget(text:string,dayFirst=false,reverse=false):Row[]{
   const env=find('envelope','envelopename','category'), acct=find('account','accountname')
   const memo=find('notes','note','memo'), type=find('type','transactiontype')
   if([when,money,who,env].includes(-1))throw Error('Expected Date, Name or Payee, Envelope, and Amount columns.')
-  return rows.map((row,i)=>{
+  const detailsIndex=find('details')
+  const result:Row[]=rows.map((row,i)=>{
     try{
       if(row.length!==header.length)throw Error('Column count differs from header')
       const posted=date(row[when],dayFirst)
@@ -71,7 +72,37 @@ export function parseGoodbudget(text:string,dayFirst=false,reverse=false):Row[]{
       if([name,envelope,account,kind].some(s=>s.length>256)||new TextEncoder().encode(notes).length>8192||row.some(s=>s.includes('\0')))throw Error('Invalid or oversized field')
       const internal=/transfer|fill envelope|envelope fill|income|adjustment|starting balance|debt payment|credit card payment|allocation/i.test(kind+' '+name)
       const spending=cents<0 && !!envelope && !internal && !/^(unallocated|income)$/i.test(envelope)
-      return {posted,cents,name,envelope,account,notes,kind,spending}
+      const details=row[detailsIndex]??''
+      if(new TextEncoder().encode(details).length>8192)throw Error('Oversized details field')
+      return {posted,cents,name,envelope,account,notes,kind,spending,...(details?{details}:{})}
     }catch(e){throw Error('Record '+(i+2)+': '+(e as Error).message)}
   })
+
+  // Goodbudget exports both legs of an envelope transfer without an account.
+  // Match by value and date as the transaction name can be customized.
+  const groups=new Map<string,Row[]>()
+  if(acct>=0)for(const r of result){
+    if(r.account||!r.envelope||!r.cents||r.details)continue
+    const key=JSON.stringify([r.posted,r.name,Math.abs(r.cents)])
+    const group=groups.get(key)??[]
+    group.push(r)
+    groups.set(key,group)
+  }
+  for(const group of groups.values()){
+    if(group.reduce((sum,r)=>sum+r.cents,0)!==0)continue
+    for(const r of group){r.transfer=true;r.spending=false}
+  }
+  return result
+}
+
+export function allocations(row:Row){
+  if(!row.details||row.envelope||row.cents<=0)return []
+  try{
+    const parts=row.details.split('||').map(part=>{
+      const [name,value,...rest]=part.split('|')
+      if(!name||!value||rest.length)throw Error()
+      return {name,cents:amount(value)}
+    })
+    return parts.reduce((sum,p)=>sum+p.cents,0)===row.cents?parts:[]
+  }catch{return []}
 }
