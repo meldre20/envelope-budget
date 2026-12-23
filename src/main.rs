@@ -1,5 +1,6 @@
 mod auth;
 mod budget;
+mod envelopes;
 mod import;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
@@ -96,6 +97,8 @@ fn routes(app: App) -> Router {
     let api = Router::new()
         .route("/budget/{month}", get(budget::read))
         .route("/envelopes", post(budget::envelope))
+        .route("/envelopes/{id}/rename", post(envelopes::rename))
+        .route("/envelopes/{id}/delete", post(envelopes::delete))
         .route("/expenses", post(budget::expense))
         .route("/expenses/{expense_id}", post(budget::edit_expense))
         .layer(DefaultBodyLimit::max(4096))

@@ -12,6 +12,10 @@ struct Envelope {
     id: i32,
     name: String,
     amount: i64,
+    spent: i64,
+    lifetime: i64,
+    assigned: bool,
+    history: bool,
 }
 #[derive(Serialize, sqlx::FromRow)]
 struct Expense {
@@ -70,31 +74,29 @@ pub async fn read(
 ) -> Result<Json<Budget>, Error> {
     let date = period(&month)?;
     let mut tx = app.db.begin().await.map_err(failure)?;
-    let funding: Option<(i64, i64)> =
-        sqlx::query_as("SELECT funds_cents, revision FROM monthly_funds WHERE period=?1")
-            .bind(date)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(failure)?;
-    let envelopes = sqlx::query_as(
-        "SELECT id,name,limit_cents AS amount FROM envelopes WHERE period=?1 ORDER BY id",
+    let funding: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT funds_cents, revision FROM monthly_funds ORDER BY period DESC LIMIT 1",
     )
-    .bind(date)
-    .fetch_all(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(failure)?;
+    let envelopes = sqlx::query_as("SELECT l.*,s.assigned,s.history FROM live_envelopes l JOIN envelope_safety s USING(id) ORDER BY l.id")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failure)?;
     let entries = sqlx::query_as(
-        "SELECT x.envelope_id AS id, x.merchant AS name,
+        "SELECT c.id AS id, x.merchant AS name,
                 x.amount_cents AS amount, x.day AS date, '' AS account,
                 '' AS notes, e.name AS envelope, '' AS kind, x.id AS sequence, '' AS details,
                 x.id AS expense_id, x.revision AS revision,NULL AS import_id
          FROM expenses x JOIN envelopes e ON e.id=x.envelope_id
+         JOIN envelope_catalog c ON lower(c.name)=lower(e.name)
          WHERE e.period=?1 AND x.deleted=0
          UNION ALL
          SELECT coalesce(e.id,-1), h.name, -h.cents, CAST(substr(h.posted,9) AS INTEGER),
                 h.account,h.notes,h.envelope,h.kind,h.id,h.details,NULL,h.revision,h.id
-         FROM active_history h LEFT JOIN envelopes e
-           ON h.spending AND e.period=?1 AND lower(e.name)=lower(h.envelope)
+         FROM active_history h LEFT JOIN envelope_catalog e
+           ON h.spending AND lower(e.name)=lower(h.envelope)
          WHERE h.posted >= ?1 AND h.posted < date(?1,'+1 month')
          ORDER BY 4 DESC, 9 DESC",
     )
@@ -135,18 +137,51 @@ pub async fn envelope(
     State(app): State<App>,
     Json(input): Json<Input>,
 ) -> Result<StatusCode, Error> {
-    let date = input.validate()?;
+    input.validate()?;
     // New envelopes are empty. All funding changes go through one atomic operation.
     if input.amount != 0 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    sqlx::query("INSERT INTO envelopes(period,name,limit_cents) VALUES(?1,?2,0)")
-        .bind(date)
-        .bind(input.name.trim())
-        .execute(&app.db)
-        .await
-        .map_err(failure)?;
+    let created = sqlx::query(
+        "INSERT INTO envelopes(period,name,limit_cents)
+         SELECT period,?1,0 FROM balance_anchor
+         WHERE NOT EXISTS (SELECT 1 FROM envelope_labels WHERE lower(label)=lower(?1))",
+    )
+    .bind(input.name.trim())
+    .execute(&app.db)
+    .await
+    .map_err(failure)?;
+    if created.rows_affected() == 0 {
+        return Err(StatusCode::CONFLICT);
+    }
     Ok(StatusCode::CREATED)
+}
+
+// Manual purchases still use a dated foreign key. Materialize it only when needed.
+async fn dated_envelope(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: i32,
+    month: NaiveDate,
+) -> Result<i32, Error> {
+    sqlx::query(
+        "INSERT INTO envelopes(period,name,limit_cents)
+        SELECT ?1,name,0 FROM envelope_catalog WHERE id=?2 ON CONFLICT DO NOTHING",
+    )
+    .bind(month)
+    .bind(id)
+    .execute(&mut **tx)
+    .await
+    .map_err(failure)?;
+    sqlx::query_scalar(
+        "SELECT e.id FROM open_envelopes e JOIN envelope_catalog c
+        ON lower(c.name)=lower(e.name) WHERE e.period=?1 AND c.id=?2",
+    )
+    .bind(month)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(failure)?
+    .ok_or(StatusCode::CONFLICT)
 }
 
 pub async fn expense(
@@ -154,6 +189,12 @@ pub async fn expense(
     Json(input): Json<Input>,
 ) -> Result<StatusCode, Error> {
     let (month, day, id) = input.purchase()?;
+    let mut tx = app
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(failure)?;
+    let id = dated_envelope(&mut tx, id, month).await?;
     let result = sqlx::query(
         "INSERT INTO expenses(envelope_id,merchant,amount_cents,day)
          SELECT id,?1,?2,?3 FROM envelopes WHERE id=?4 AND period=?5",
@@ -163,12 +204,13 @@ pub async fn expense(
     .bind(day as i32)
     .bind(id)
     .bind(month)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await
     .map_err(failure)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::BAD_REQUEST);
     }
+    tx.commit().await.map_err(failure)?;
     Ok(StatusCode::CREATED)
 }
 
@@ -181,7 +223,6 @@ fn checks_months() {
 
 #[derive(Deserialize)]
 pub struct Funding {
-    month: String,
     revision: i64,
     cash: i64,
     envelopes: Vec<Allocation>,
@@ -217,9 +258,16 @@ impl Funding {
 }
 
 pub async fn fund(State(app): State<App>, Json(input): Json<Funding>) -> Result<StatusCode, Error> {
-    let month = period(&input.month)?;
     let total = input.total()?;
-    let mut tx = app.db.begin().await.map_err(failure)?;
+    let mut tx = app
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(failure)?;
+    let month: NaiveDate = sqlx::query_scalar("SELECT period FROM balance_anchor")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failure)?;
     // Reject stale edits instead of replacing another browser's allocations.
     let saved = sqlx::query(
         "INSERT INTO monthly_funds(period,funds_cents,revision) VALUES (?1,?2,1)
@@ -236,18 +284,11 @@ pub async fn fund(State(app): State<App>, Json(input): Json<Funding>) -> Result<
     if saved.is_none() {
         return Err(StatusCode::CONFLICT);
     }
-    let current: Vec<(i32, i64)> = sqlx::query_as(
-        "SELECT e.id,
-            (COALESCE((SELECT sum(x.amount_cents) FROM expenses x WHERE x.deleted=0 AND x.envelope_id=e.id),0)
-            - COALESCE((SELECT sum(h.cents) FROM active_history h
-                WHERE h.spending AND h.posted>=e.period AND h.posted<date(e.period,'+1 month')
-                AND lower(h.envelope)=lower(e.name)),0))
-         FROM envelopes e WHERE e.period=?1 ORDER BY e.id",
-    )
-    .bind(month)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(failure)?;
+    let current: Vec<(i32, i64)> =
+        sqlx::query_as("SELECT id,spent FROM live_envelopes ORDER BY id")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failure)?;
     if current.len() != input.envelopes.len()
         || current
             .iter()
@@ -257,13 +298,17 @@ pub async fn fund(State(app): State<App>, Json(input): Json<Funding>) -> Result<
         return Err(StatusCode::CONFLICT);
     }
     for allocation in input.envelopes {
-        sqlx::query("UPDATE envelopes SET limit_cents=?1 WHERE id=?2 AND period=?3")
-            .bind(allocation.spent + allocation.remaining)
-            .bind(allocation.id)
-            .bind(month)
-            .execute(&mut *tx)
-            .await
-            .map_err(failure)?;
+        sqlx::query(
+            "INSERT INTO envelopes(period,name,limit_cents)
+              SELECT ?3,name,?1 FROM envelope_catalog WHERE id=?2
+              ON CONFLICT(period,lower(name)) WHERE retired=0 DO UPDATE SET limit_cents=excluded.limit_cents",
+        )
+        .bind(allocation.spent + allocation.remaining)
+        .bind(allocation.id)
+        .bind(month)
+        .execute(&mut *tx)
+        .await
+        .map_err(failure)?;
     }
     tx.commit().await.map_err(failure)?;
     Ok(StatusCode::NO_CONTENT)
@@ -272,7 +317,6 @@ pub async fn fund(State(app): State<App>, Json(input): Json<Funding>) -> Result<
 #[test]
 fn funding_uses_current_cash_and_rejects_overassignment() {
     let mut funding = Funding {
-        month: "2026-12".into(),
         revision: 0,
         cash: 10000,
         envelopes: vec![
@@ -324,6 +368,12 @@ pub async fn edit_expense(
 ) -> Result<StatusCode, Error> {
     let input = edit.purchase;
     let (month, day, envelope) = input.purchase()?;
+    let mut tx = app
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(failure)?;
+    let envelope = dated_envelope(&mut tx, envelope, month).await?;
     // Check both the version and destination in the same statement as the write.
     let result = sqlx::query(
         "UPDATE expenses SET merchant=?1,amount_cents=?2,day=?3,envelope_id=?4,revision=revision+1
@@ -337,12 +387,13 @@ pub async fn edit_expense(
     .bind(expense_id)
     .bind(edit.revision)
     .bind(month)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await
     .map_err(failure)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::CONFLICT);
     }
+    tx.commit().await.map_err(failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -385,9 +436,8 @@ pub async fn edit_history(
         .await
         .map_err(failure)?;
     let envelope = if spending {
-        sqlx::query_scalar::<_, String>("SELECT name FROM envelopes WHERE id=?1 AND period=?2")
+        sqlx::query_scalar::<_, String>("SELECT name FROM envelope_catalog WHERE id=?1")
             .bind(edit.id)
-            .bind(month)
             .fetch_optional(&mut *tx)
             .await
             .map_err(failure)?

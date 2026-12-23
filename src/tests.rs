@@ -1,5 +1,6 @@
 use super::*;
 use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
+use axum::Json;
 use axum::{
     body::{to_bytes, Body},
     http::Request as HttpRequest,
@@ -186,7 +187,9 @@ async fn private_budget(db: SqlitePool) {
     assert_eq!(updated["entries"].as_array().unwrap().len(), 5);
     edit["revision"] = json!(2);
     edit["month"] = json!("2026-03");
-    send(&router, &path, edit.clone(), cookie, ORIGIN, 409).await;
+    let mut invalid = edit.clone();
+    invalid["id"] = json!(-99);
+    send(&router, &path, invalid, cookie, ORIGIN, 409).await;
     send(
         &router,
         "envelopes",
@@ -199,7 +202,8 @@ async fn private_budget(db: SqlitePool) {
     let march = send(&router, "budget/2026-03", Value::Null, cookie, ORIGIN, 200).await;
     let march: Value =
         serde_json::from_slice(&to_bytes(march.into_body(), 65536).await.unwrap()).unwrap();
-    edit["id"] = march["envelopes"][0]["id"].clone();
+    assert_eq!(march["envelopes"][0]["id"], id);
+    edit["id"] = march["envelopes"][2]["id"].clone();
     send(&router, &path, edit, cookie, ORIGIN, 204).await;
     let moved = send(&router, "budget/2026-03", Value::Null, cookie, ORIGIN, 200).await;
     let moved: Value =
@@ -380,4 +384,285 @@ async fn validate_local_export() {
         "All {} records passed request decoding and validation",
         rows.as_array().unwrap().len()
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn history_does_not_reset_balances(db: SqlitePool) {
+    // Two legacy months with different opening balances and the same envelope.
+    sqlx::raw_sql("
+        INSERT INTO monthly_funds(period,funds_cents) VALUES ('2025-12-01',80000),('2026-01-01',50000);
+        INSERT INTO envelopes(id,period,name,limit_cents) VALUES
+            (1,'2025-12-01','Food',40000),(2,'2026-01-01','FOOD',20000);
+        INSERT INTO expenses(envelope_id,merchant,amount_cents,day) VALUES
+            (1,'Before',9000,30),(2,'After',3000,10);
+        INSERT INTO goodbudget_history(posted,name,account,envelope,notes,kind,cents,spending,occurrence)
+            VALUES ('2026-02-03','Store','','Food','','',-1200,1,1),
+            ('2026-02-03','Transfer','','Food','','',-900,0,1);
+    ").execute(&db).await.unwrap();
+    let app = App {
+        db,
+        hash: String::new(),
+        origin: ORIGIN.into(),
+        cookie: "budget_session",
+        sessions: Default::default(),
+    };
+    async fn snapshot(app: &App, month: &str) -> Value {
+        let Json(budget) = budget::read(State(app.clone()), axum::extract::Path(month.to_string()))
+            .await
+            .unwrap();
+        serde_json::to_value(budget).unwrap()
+    }
+    let jan = snapshot(&app, "2026-01").await;
+    assert_eq!(jan["funds"], 50000);
+    assert_eq!(
+        jan["envelopes"],
+        json!([{"id":1,"name":"Food","amount":20000,"spent":4200,"lifetime":13200,"assigned":true,"history":true}])
+    );
+    assert_eq!(jan["entries"][0]["id"], 1);
+    for month in ["2025-12", "2026-02", "2026-03"] {
+        let other = snapshot(&app, month).await;
+        assert_eq!(other["funds"], jan["funds"]);
+        assert_eq!(other["envelopes"], jan["envelopes"]);
+    }
+    let purchase = serde_json::from_value(
+        json!({"month":"2026-03","id":1,"name":"March","amount":600,"date":2}),
+    )
+    .unwrap();
+    budget::expense(State(app.clone()), Json(purchase))
+        .await
+        .unwrap();
+    let after = snapshot(&app, "2025-12").await;
+    assert_eq!(after["envelopes"][0]["spent"], 4800);
+    assert_eq!(after["envelopes"][0]["lifetime"], 13800);
+    let assignment = serde_json::from_value(
+        json!({"revision":1,"cash":45200,"envelopes":[{"id":1,"remaining":10000,"spent":4800}]}),
+    )
+    .unwrap();
+    budget::fund(State(app.clone()), Json(assignment))
+        .await
+        .unwrap();
+    let march = snapshot(&app, "2026-03").await;
+    assert_eq!(march["funds"], 50000);
+    assert_eq!(march["envelopes"][0]["amount"], 14800);
+    assert_eq!(march["entries"][0]["id"], 1);
+    let selection=serde_json::from_value(json!({"month":"2026-03","items":[{"id":march["entries"][0]["expense_id"],"source":"manual","revision":1}]})).unwrap();
+    budget::delete_transactions(State(app.clone()), Json(selection))
+        .await
+        .unwrap();
+    let restored = snapshot(&app, "2026-01").await;
+    assert_eq!(restored["envelopes"][0]["spent"], 4200);
+    assert_eq!(restored["envelopes"][0]["lifetime"], 13200);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn manage_envelopes(db: SqlitePool) {
+    let salt = SaltString::generate(&mut rand_core::OsRng);
+    let password = "envelope test password";
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .unwrap()
+        .to_string();
+    let router = routes(App {
+        db: db.clone(),
+        hash,
+        origin: ORIGIN.into(),
+        cookie: "budget_session",
+        sessions: Default::default(),
+    });
+    let login = send(
+        &router,
+        "login",
+        json!({"password":password}),
+        "",
+        ORIGIN,
+        200,
+    )
+    .await;
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    sqlx::raw_sql(
+        "
+        INSERT INTO monthly_funds(period,funds_cents) VALUES ('2026-02-01',90000);
+        INSERT INTO envelopes(id,period,name,limit_cents) VALUES
+        (1,'2026-01-01','food',0),(2,'2026-02-01','Food',25000),
+        (3,'2026-02-01','Savings',12000),(4,'2026-02-01','Empty',0),
+        (5,'2026-02-01','Old',0),(6,'2026-02-01','Credit',0),
+        (7,'2026-02-01','Split',0);
+        INSERT INTO expenses(envelope_id,merchant,amount_cents,day,deleted) VALUES
+        (1,'Jan',500,3,0),(2,'Feb',1200,5,0),(5,'Deleted',500,1,1);
+    ",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let purchase = json!({"posted":"2026-02-12","name":"Shop","account":"Cash","envelope":"Food","notes":"","kind":"","cents":-850,"spending":true});
+    let mut credit = purchase.clone();
+    credit["envelope"] = json!("Credit");
+    credit["cents"] = json!(200);
+    credit["spending"] = json!(false);
+    credit["details"] = json!("Split|2.00");
+    send(
+        &router,
+        "imports/goodbudget",
+        json!([purchase, credit]),
+        cookie,
+        ORIGIN,
+        200,
+    )
+    .await;
+    let rename = json!({"current":"food","name":"Groceries"});
+    send(
+        &router,
+        "envelopes/1/rename",
+        rename.clone(),
+        "",
+        ORIGIN,
+        401,
+    )
+    .await;
+    send(
+        &router,
+        "envelopes/1/rename",
+        rename.clone(),
+        cookie,
+        "https://other.example",
+        403,
+    )
+    .await;
+    for (name, status) in [("   ", 400), ("sAVings", 409)] {
+        send(
+            &router,
+            "envelopes/1/rename",
+            json!({"current":"food","name":name}),
+            cookie,
+            ORIGIN,
+            status,
+        )
+        .await;
+    }
+    send(
+        &router,
+        "envelopes/1/rename",
+        rename.clone(),
+        cookie,
+        ORIGIN,
+        204,
+    )
+    .await;
+    send(&router, "envelopes/1/rename", rename, cookie, ORIGIN, 412).await;
+    let renamed = read(&router, cookie).await;
+    assert_eq!(renamed["envelopes"][0]["name"], "Groceries");
+    assert_eq!(renamed["envelopes"][0]["amount"], 25000);
+    assert_eq!(renamed["envelopes"][0]["spent"], 2050);
+    assert_eq!(renamed["envelopes"][0]["lifetime"], 2550);
+    assert!(renamed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["id"] == 1)
+        .all(|e| e["envelope"] == "Groceries"));
+    send(
+        &router,
+        "envelopes",
+        json!({"month":"2026-02","name":"Food","amount":0}),
+        cookie,
+        ORIGIN,
+        409,
+    )
+    .await;
+    send(
+        &router,
+        "envelopes/1/rename",
+        json!({"current":"Groceries","name":"Market"}),
+        cookie,
+        ORIGIN,
+        204,
+    )
+    .await;
+    let mut future = purchase.clone();
+    future["posted"] = json!("2026-03-01");
+    send(
+        &router,
+        "imports/goodbudget",
+        json!([purchase, credit, future]),
+        cookie,
+        ORIGIN,
+        200,
+    )
+    .await;
+    let updated = read(&router, cookie).await;
+    assert_eq!(updated["envelopes"].as_array().unwrap().len(), 6);
+    assert_eq!(updated["envelopes"][0]["lifetime"], 3400);
+    assert_eq!(updated["envelopes"][0]["spent"], 2900);
+    assert_eq!(updated["entries"][0]["envelope"], "Market");
+    send(
+        &router,
+        "envelopes/1/rename",
+        json!({"current":"Market","name":"Food"}),
+        cookie,
+        ORIGIN,
+        204,
+    )
+    .await;
+    for (id, name, status) in [
+        (1, "Food", 409),
+        (3, "Savings", 422),
+        (5, "Old", 409),
+        (6, "Credit", 409),
+        (7, "Split", 409),
+        (4, "Wrong", 412),
+    ] {
+        send(
+            &router,
+            &format!("envelopes/{id}/delete"),
+            json!({"current":name}),
+            cookie,
+            ORIGIN,
+            status,
+        )
+        .await;
+    }
+    let empty = json!({"current":"Empty"});
+    send(
+        &router,
+        "envelopes/4/delete",
+        empty.clone(),
+        "",
+        ORIGIN,
+        401,
+    )
+    .await;
+    send(
+        &router,
+        "envelopes/4/delete",
+        empty.clone(),
+        cookie,
+        ORIGIN,
+        204,
+    )
+    .await;
+    send(&router, "envelopes/4/delete", empty, cookie, ORIGIN, 412).await;
+    assert_eq!(
+        read(&router, cookie).await["envelopes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    send(
+        &router,
+        "envelopes",
+        json!({"month":"2026-02","name":"Empty","amount":0}),
+        cookie,
+        ORIGIN,
+        201,
+    )
+    .await;
+    let recreated = read(&router, cookie).await;
+    assert_ne!(recreated["envelopes"][5]["id"], 4);
+    assert_eq!(recreated["funds"], 90000);
 }
