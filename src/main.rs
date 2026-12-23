@@ -97,7 +97,16 @@ fn routes(app: App) -> Router {
         .route("/budget/{month}", get(budget::read))
         .route("/envelopes", post(budget::envelope))
         .route("/expenses", post(budget::expense))
+        .route("/expenses/{expense_id}", post(budget::edit_expense))
         .layer(DefaultBodyLimit::max(4096))
+        .route(
+            "/history/{id}",
+            post(budget::edit_history).layer(DefaultBodyLimit::max(65536)),
+        )
+        .route(
+            "/transactions/delete",
+            post(budget::delete_transactions).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
         .route(
             "/funding",
             post(budget::fund).layer(DefaultBodyLimit::max(1024 * 1024)),

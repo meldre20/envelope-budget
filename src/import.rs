@@ -124,7 +124,7 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
                count(DISTINCT substr(b.posted,1,7)||lower(b.envelope))
                  FILTER (WHERE h.id IS NULL AND b.spending AND e.id IS NULL) AS new_envelopes,
                count(*) FILTER (WHERE h.id IS NULL AND b.spending AND EXISTS (
-                 SELECT 1 FROM expenses x WHERE x.envelope_id=e.id
+                 SELECT 1 FROM expenses x WHERE x.deleted=0 AND x.envelope_id=e.id
                  AND x.day=CAST(substr(b.posted,9) AS INTEGER) AND x.amount_cents=-b.cents
                  AND lower(x.merchant)=lower(b.name))) AS manual_matches,
                count(*) FILTER (WHERE h.spending<>b.spending) AS changed_choices
@@ -170,7 +170,7 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
         INSERT INTO envelopes(period,name,limit_cents)
         SELECT DISTINCT date(h.posted,'start of month'),h.envelope,0
         FROM gb_batch b JOIN goodbudget_history h USING(fingerprint,occurrence)
-        WHERE h.spending
+        WHERE h.spending AND h.deleted=0 AND h.correction IS NULL
         ORDER BY 1,2 ON CONFLICT DO NOTHING
     "#,
     )
