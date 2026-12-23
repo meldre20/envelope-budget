@@ -74,7 +74,7 @@ export function App(){
   const demoEntries=demo?Object.values({[currentLabel]:initial,...books}).flatMap(b=>b.entries):[]
   const lifetime=demo?balances(null,limits,demoEntries).used:server.lifetime
   const used=demo?lifetime:server.used
-  const {cash,spent,remaining,unassigned}=balanceTotals(budget.funds??null,limits,used)
+  const {cash,spent,remaining,assigned,unassigned}=balanceTotals(budget.funds??null,limits,used)
   const assign=<button className="primary" onClick={()=>setFunding(true)}><Wallet/>{cash===null?'Set balance':'Assign money'}</button>
   async function fund(balance:number,values:number[]){
     if(demo){
@@ -216,7 +216,7 @@ export function App(){
         {!page&&<>
           <article className="hero"><Landscape/><div className="balance">Money I have<b>{cash===null?'Not set':money(cash)}</b></div>
           {assign}
-          <div className="numbers"><div>Left to assign<b className={(unassigned??0)<0?'negative':''}>{unassigned===null?'—':money(unassigned)}</b></div><div>In envelopes<b>{money(remaining.reduce((sum,n)=>sum+Math.max(0,n),0))}</b></div></div></article>
+          <div className="numbers"><div>Left to assign<b className={(unassigned??0)<0?'negative':''}>{unassigned===null?'—':money(unassigned)}</b></div><div>In envelopes<b>{money(assigned)}</b></div></div></article>
         </>}
         {page!==2&&<article className="liveEnvelopes"><h2>Envelope balances{!page&&<button onClick={()=>go(1)}>View all <ArrowRight/></button>}</h2>
           {!names.length&&<p>Add an envelope to start assigning money.</p>}

@@ -13,8 +13,8 @@ export function balanceTotals(funds:number|null,limits:number[],used:number[]){
   const spent=used.reduce((sum,value)=>sum+value,0)
   const cash=funds===null?null:funds-spent
   const remaining=limits.map((limit,i)=>limit-used[i])
-  const assigned=remaining.reduce((sum,value)=>sum+Math.max(0,value),0)
-  return {used,spent,cash,remaining,unassigned:cash===null?null:cash-assigned}
+  const assigned=remaining.reduce((sum,value)=>sum+value,0)
+  return {used,spent,cash,remaining,assigned,unassigned:cash===null?null:cash-assigned}
 }
 
 export function cents(value:string){

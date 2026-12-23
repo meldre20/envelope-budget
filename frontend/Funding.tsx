@@ -16,11 +16,11 @@ const dollars=(value:number)=>(value/100).toFixed(2)
 export function Funding({cash,names,used,remaining,close,save}:Props){
   const dialog=useRef<HTMLDialogElement>(null)
   const [balance,setBalance]=useState(cash===null?'':dollars(cash))
-  const [values,setValues]=useState(()=>remaining.map(n=>dollars(Math.max(0,n))))
+  const [values,setValues]=useState(()=>remaining.map(dollars))
   const [pending,setPending]=useState(false)
   const [error,setError]=useState('')
   useEffect(()=>{dialog.current?.showModal()},[])
-  const amounts=values.map(v=>cents(v||'0'))
+  const amounts=values.map(v=>v.startsWith('-')?-cents(v.slice(1)):cents(v||'0'))
   const assigned=amounts.reduce((a,b)=>a+b,0)
   const left=cents(balance)-assigned
   function update(index:number,value:string){
@@ -44,10 +44,11 @@ export function Funding({cash,names,used,remaining,close,save}:Props){
         <div>{left<0?'Overassigned':'Left to assign'}<b className={left<0?'negative':''}>{Number.isFinite(left)?money(Math.abs(left)):'—'}</b></div>
       </div>
       {names.length?<p>Set how much should be left in each envelope today. Past spending stays recorded.</p>:<p>Save your balance, then add envelopes to start assigning money.</p>}
+      {remaining.some(n=>n<0)&&<p>Negative balances count toward your envelope total. Raise one to zero to cover the shortfall.</p>}
       <div className="fundRows">
         {names.map((name,i)=><label key={i}>
           <span>{name}<small>{money(used[i])} spent since setup</small></span>
-          <input type="number" aria-label={name+' remaining dollars'} min="0" step=".01" max="99999999" placeholder="0.00" value={values[i]} onFocus={e=>e.target.select()} onChange={e=>update(i,e.target.value)}/>
+          <input type="number" aria-label={name+' remaining dollars'} min={Math.min(0,remaining[i])/100} step=".01" max="99999999" placeholder="0.00" value={values[i]} onFocus={e=>e.target.select()} onChange={e=>update(i,e.target.value)}/>
         </label>)}
       </div>
       {left<0&&<p role="alert">Reduce your assignments by {money(-left)} to match your balance.</p>}

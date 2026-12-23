@@ -88,8 +88,9 @@ Docker is only needed to access the old database.
 
 For example, with $1,000 on hand, assigning $300 to groceries leaves $700
 unassigned. Spending $40 on groceries leaves $960 in cash, $260 in groceries
-and $700 unassigned. If an envelope goes negative, the shortfall reduces
-unassigned cash. Saving new assignments covers past spending first.
+and $700 unassigned. If an envelope goes negative, its deficit reduces **In envelopes**.
+**Left to assign** stays unchanged. To cover a deficit, raise that envelope
+to zero using unassigned cash or move money from another envelope.
 
 The balance is manual. After a deposit, update **Money I have** to your new
 current balance. Each envelope has one ongoing balance. Transactions marked

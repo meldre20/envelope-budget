@@ -240,18 +240,21 @@ impl Funding {
         if !(0..=9_999_999_900).contains(&self.cash) {
             return Err(StatusCode::BAD_REQUEST);
         }
-        let mut available = self.cash;
+        let mut available = i128::from(self.cash);
         let mut total = self.cash;
         for a in &self.envelopes {
             if a.spent < 0
-                || a.remaining < 0
-                || a.remaining > available
-                || a.spent > 9_999_999_900 - a.remaining
+                || a.remaining < -a.spent
+                || a.remaining > 9_999_999_900
+                || a.remaining > 9_999_999_900 - a.spent
             {
                 return Err(StatusCode::BAD_REQUEST);
             }
-            available -= a.remaining;
+            available -= i128::from(a.remaining);
             total = total.checked_add(a.spent).ok_or(StatusCode::BAD_REQUEST)?;
+        }
+        if available < 0 {
+            return Err(StatusCode::BAD_REQUEST);
         }
         Ok(total)
     }
@@ -284,8 +287,8 @@ pub async fn fund(State(app): State<App>, Json(input): Json<Funding>) -> Result<
     if saved.is_none() {
         return Err(StatusCode::CONFLICT);
     }
-    let current: Vec<(i32, i64)> =
-        sqlx::query_as("SELECT id,spent FROM live_envelopes ORDER BY id")
+    let current: Vec<(i32, i64, i64)> =
+        sqlx::query_as("SELECT id,spent,amount-spent FROM live_envelopes ORDER BY id")
             .fetch_all(&mut *tx)
             .await
             .map_err(failure)?;
@@ -293,9 +296,17 @@ pub async fn fund(State(app): State<App>, Json(input): Json<Funding>) -> Result<
         || current
             .iter()
             .zip(&input.envelopes)
-            .any(|(&(id, spent), a)| id != a.id || spent != a.spent)
+            .any(|(&(id, spent, _), a)| id != a.id || spent != a.spent)
     {
         return Err(StatusCode::CONFLICT);
+    }
+    // Existing deficits may be carried forward or reduced, never created or deepened.
+    if current
+        .iter()
+        .zip(&input.envelopes)
+        .any(|(&(_, _, remaining), a)| a.remaining < remaining.min(0))
+    {
+        return Err(StatusCode::BAD_REQUEST);
     }
     for allocation in input.envelopes {
         sqlx::query(
@@ -335,7 +346,10 @@ fn funding_uses_current_cash_and_rejects_overassignment() {
     assert_eq!(funding.total(), Ok(12000));
     funding.envelopes[0].remaining += 1;
     assert_eq!(funding.total(), Err(StatusCode::BAD_REQUEST));
-    funding.envelopes[0].remaining = -1;
+    funding.envelopes[0].remaining = 10500;
+    funding.envelopes[1].remaining = -500;
+    assert_eq!(funding.total(), Ok(12000));
+    funding.envelopes[1].remaining = -501;
     assert_eq!(funding.total(), Err(StatusCode::BAD_REQUEST));
 }
 
