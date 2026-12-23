@@ -3,6 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 
+if [[ -f .env ]]; then
+  set -a
+  source ./.env
+  set +a
+fi
+
 export DATABASE_URL="${DATABASE_URL:-sqlite://budget.db?mode=rwc}"
 
 case "${1:-}" in
