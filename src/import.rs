@@ -89,24 +89,28 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
     }
     let input = serde_json::to_string(&rows)
         .map_err(|_| (StatusCode::BAD_REQUEST, "Goodbudget: invalid input.".into()))?;
-    let mut tx = app.db.begin().await.map_err(database("connection"))?;
-    // Both paths use the same ephemeral rows. Preserve the original fingerprint
-    // format, including occurrence numbers for identical purchases.
+    let mut tx = app
+        .db
+        .begin_with(if preview { "BEGIN" } else { "BEGIN IMMEDIATE" })
+        .await
+        .map_err(database("connection"))?;
+    // Match the generated history key. Choices and split details can change on reimport.
     sqlx::query(
         r#"
-        CREATE TEMP TABLE gb_batch ON COMMIT DROP AS
+        CREATE TEMP TABLE gb_batch AS
         WITH src AS (
-            SELECT item, ord,
-              sha256(convert_to((item - 'spending' - 'details')::text, 'UTF8')) AS fingerprint
-            FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS input(item,ord)
+            SELECT key AS ord, value->>'posted' AS posted, value->>'name' AS name,
+                   value->>'account' AS account, value->>'envelope' AS envelope,
+                   value->>'notes' AS notes, value->>'kind' AS kind,
+                   value->>'cents' AS cents, value->>'spending' AS spending,
+                   value->>'details' AS details
+            FROM json_each(?1)
+        ), keyed AS (
+            SELECT *, json_array(posted,name,account,envelope,notes,kind,cents) AS fingerprint
+            FROM src
         )
-        SELECT (item->>'posted')::date AS posted, item->>'name' AS name,
-               item->>'account' AS account, item->>'envelope' AS envelope,
-               item->>'notes' AS notes, item->>'kind' AS kind,
-               (item->>'cents')::bigint AS cents, (item->>'spending')::boolean AS spending,
-               item->>'details' AS details, fingerprint,
-               (row_number() OVER (PARTITION BY fingerprint ORDER BY ord))::integer AS occurrence
-        FROM src
+        SELECT *, row_number() OVER (PARTITION BY fingerprint ORDER BY ord) AS occurrence
+        FROM keyed
     "#,
     )
     .bind(input)
@@ -117,16 +121,16 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
         r#"
         SELECT count(*) FILTER (WHERE h.id IS NULL) AS imported,
                count(h.id) AS duplicates,
-               count(DISTINCT (date_trunc('month',b.posted::timestamp),lower(b.envelope)))
+               count(DISTINCT substr(b.posted,1,7)||lower(b.envelope))
                  FILTER (WHERE h.id IS NULL AND b.spending AND e.id IS NULL) AS new_envelopes,
                count(*) FILTER (WHERE h.id IS NULL AND b.spending AND EXISTS (
                  SELECT 1 FROM expenses x WHERE x.envelope_id=e.id
-                 AND x.day=extract(day FROM b.posted) AND x.amount_cents=-b.cents
+                 AND x.day=CAST(substr(b.posted,9) AS INTEGER) AND x.amount_cents=-b.cents
                  AND lower(x.merchant)=lower(b.name))) AS manual_matches,
                count(*) FILTER (WHERE h.spending<>b.spending) AS changed_choices
         FROM gb_batch b
         LEFT JOIN goodbudget_history h USING (fingerprint,occurrence)
-        LEFT JOIN envelopes e ON e.period=date_trunc('month',b.posted::timestamp)::date
+        LEFT JOIN envelopes e ON e.period=date(b.posted,'start of month')
            AND lower(e.name)=lower(b.envelope)
     "#,
     )
@@ -139,7 +143,7 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
     }
     // Backfill previously discarded split metadata, without changing prior choices.
     sqlx::query(
-        "UPDATE goodbudget_history h SET details=b.details FROM gb_batch b
+        "UPDATE goodbudget_history AS h SET details=b.details FROM gb_batch b
       WHERE h.fingerprint=b.fingerprint AND h.occurrence=b.occurrence
       AND h.details='' AND b.details<>''",
     )
@@ -149,8 +153,8 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
     let inserted = sqlx::query(
         r#"
         INSERT INTO goodbudget_history
-          (posted,name,account,envelope,notes,kind,cents,spending,details,fingerprint,occurrence)
-        SELECT posted,name,account,envelope,notes,kind,cents,spending,details,fingerprint,occurrence
+          (posted,name,account,envelope,notes,kind,cents,spending,details,occurrence)
+        SELECT posted,name,account,envelope,notes,kind,cents,spending,details,occurrence
         FROM gb_batch ORDER BY fingerprint,occurrence
         ON CONFLICT (fingerprint,occurrence) DO NOTHING
     "#,
@@ -164,7 +168,7 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
     sqlx::query(
         r#"
         INSERT INTO envelopes(period,name,limit_cents)
-        SELECT DISTINCT date_trunc('month',h.posted::timestamp)::date,h.envelope,0::bigint
+        SELECT DISTINCT date(h.posted,'start of month'),h.envelope,0
         FROM gb_batch b JOIN goodbudget_history h USING(fingerprint,occurrence)
         WHERE h.spending
         ORDER BY 1,2 ON CONFLICT DO NOTHING
@@ -173,6 +177,10 @@ async fn process(app: App, rows: Vec<Row>, preview: bool) -> Result<Json<Summary
     .execute(&mut *tx)
     .await
     .map_err(database("creating monthly envelopes"))?;
+    sqlx::query("DROP TABLE temp.gb_batch")
+        .execute(&mut *tx)
+        .await
+        .map_err(database("clearing batch"))?;
     tx.commit().await.map_err(database("commit"))?;
     Ok(Json(summary))
 }

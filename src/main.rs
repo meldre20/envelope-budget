@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 use std::{
     env,
     sync::{Arc, Mutex},
@@ -19,7 +19,7 @@ use tower_http::services::ServeDir;
 type Error = StatusCode;
 #[derive(Clone)]
 struct App {
-    db: PgPool,
+    db: SqlitePool,
     hash: String,
     origin: String,
     cookie: &'static str,
@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         s if s.starts_with("https://") => "__Host-budget",
         _ => return Err("Use an HTTPS origin or a supported local development address".into()),
     };
-    let db = PgPool::connect(&env::var("DATABASE_URL")?).await?;
+    let db = SqlitePool::connect(&env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&db).await?;
     let app = App {
         db,

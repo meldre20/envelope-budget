@@ -37,7 +37,7 @@ async fn read(router: &Router, cookie: &str) -> Value {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn private_budget(db: PgPool) {
+async fn private_budget(db: SqlitePool) {
     let password = "test-only password";
     let hash = Argon2::default()
         .hash_password(
@@ -166,7 +166,7 @@ async fn local_sign_in() {
         .unwrap()
         .to_string();
     let router = routes(App {
-        db: PgPool::connect_lazy("postgres://localhost/test").unwrap(),
+        db: SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
         hash,
         origin: ORIGIN.into(),
         cookie: "budget_session",
@@ -224,7 +224,7 @@ async fn validate_local_export() {
     "#]).output().unwrap();
     assert!(output.status.success());
     let rows: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let db = PgPool::connect_lazy("postgres://localhost/test").unwrap();
+    let db = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
     db.close().await;
     let salt = SaltString::generate(&mut rand_core::OsRng);
     let password = "local-test";
