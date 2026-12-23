@@ -26,7 +26,7 @@ export function Funding({cash,names,used,remaining,close,save}:Props){
   function update(index:number,value:string){
     setValues(values.map((v,i)=>i===index?value:v))
   }
-  return <dialog className="funding" ref={dialog} onCancel={e=>{if(pending)e.preventDefault()}} onClose={close}>
+  return <dialog className="funding" aria-labelledby="fund-title" ref={dialog} onCancel={e=>{if(pending)e.preventDefault()}} onClose={close}>
     <form onSubmit={async event=>{
       event.preventDefault()
       if(pending||!Number.isFinite(left)||left<0)return
@@ -34,10 +34,10 @@ export function Funding({cash,names,used,remaining,close,save}:Props){
       try{await save(cents(balance),amounts)}
       catch(e){setError((e as Error).message);setPending(false)}
     }}>
-      <h2>Assign money<button disabled={pending} type="button" onClick={close} aria-label="Close"><X/></button></h2>
+      <h2 id="fund-title">Assign money<button disabled={pending} type="button" onClick={close} aria-label="Close"><X/></button></h2>
       <p>Enter what you have now, after expenses already recorded. Include money already in your envelopes.</p>
       <label>Money I have ($)
-        <input autoFocus required type="number" min="0" max="99999999" step=".01" placeholder="0.00" value={balance} onChange={e=>setBalance(e.target.value)}/>
+        <input autoFocus required type="number" inputMode="decimal" min="0" max="99999999" step=".01" placeholder="0.00" value={balance} onChange={e=>setBalance(e.target.value)}/>
       </label>
       <div className="fundTotals">
         <div>In envelopes<b>{Number.isFinite(assigned)?money(assigned):'—'}</b></div>
@@ -48,7 +48,7 @@ export function Funding({cash,names,used,remaining,close,save}:Props){
       <div className="fundRows">
         {names.map((name,i)=><label key={i}>
           <span>{name}<small>{money(used[i])} spent since setup</small></span>
-          <input type="number" aria-label={name+' remaining dollars'} min={Math.min(0,remaining[i])/100} step=".01" max="99999999" placeholder="0.00" value={values[i]} onFocus={e=>e.target.select()} onChange={e=>update(i,e.target.value)}/>
+          <input type="number" inputMode="decimal" aria-label={name+' remaining dollars'} min={Math.min(0,remaining[i])/100} step=".01" max="99999999" placeholder="0.00" value={values[i]} onFocus={e=>e.target.select()} onChange={e=>update(i,e.target.value)}/>
         </label>)}
       </div>
       {left<0&&<p role="alert">Reduce your assignments by {money(-left)} to match your balance.</p>}

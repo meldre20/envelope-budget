@@ -40,6 +40,7 @@ export function App(){
   const [selected,setSelected]=useState<Set<string>>(new Set())
   const [deleting,setDeleting]=useState<Entry[]|null>(null)
   const [managing,setManaging]=useState<number|null>(null)
+  const [logoutError,setLogoutError]=useState(false)
   const [createError,setCreateError]=useState('')
   const [editing,setEditing]=useState<Entry|null>(null)
   const [notice,setNotice]=useState('')
@@ -91,6 +92,7 @@ export function App(){
       server.reload()
     }
     setFunding(false)
+    setNotice('Balance and assignments saved.')
   }
   function save(next:Budget){
     const updated={...books,[currentLabel]:{...home,names:next.names,limits:next.limits,funds:next.funds}}
@@ -158,6 +160,7 @@ export function App(){
     setSelected(new Set())
     setCreateError('')
     setExpense(isExpense)
+    dialog.current?.querySelector('form')?.reset()
     dialog.current?.showModal()
   }
   function badge(i:number){
@@ -189,18 +192,23 @@ export function App(){
     setDeleting(null);setEditing(null)
     setSelected(new Set())
   }
-  const monthPicker=<div className="month"><button aria-label="Previous month" onClick={()=>navigate(offset-1)}><ChevronLeft/></button>{label}<button aria-label="Next month" onClick={()=>navigate(offset+1)}><ChevronRight/></button></div>
+  const monthPicker=<div className="periodControls">
+    <button className="thisMonth" disabled={!offset} onClick={()=>navigate(0)}>This month</button>
+    <div className="month"><button aria-label="Previous month" onClick={()=>navigate(offset-1)}><ChevronLeft/></button><span aria-live="polite">{label}</span><button aria-label="Next month" onClick={()=>navigate(offset+1)}><ChevronRight/></button></div>
+  </div>
   const action=(isExpense:boolean)=><button className="primary" onClick={()=>open(isExpense)}><Plus size={17}/>Add {isExpense?'transaction':'envelope'}</button>
   return <>
     <header><div className="wrap bar">
       <strong><span><Mail size={23}/></span>Envelope</strong>
       <nav>{pages.map((name,i)=><button key={name} className={page===i?'active':''} onClick={()=>go(i)}>{name}</button>)}</nav>
       {demo?<small>Demo data</small>:<button className="logout" onClick={async()=>{
+        setLogoutError(false)
         try {await request('logout',{});setSelected(new Set());setQuery('');setPage(0);server.lock()}
-        catch {alert('Sign out failed. Please retry.')}
+        catch {setLogoutError(true)}
       }}>Sign out</button>}
     </div></header>
     <main className="wrap">
+      {logoutError&&<p role="alert">Sign out failed. Please retry.</p>}
       <section className="heading"><h1>{pages[page]}</h1>
         {page===2&&monthPicker}
         {action(page!==1 && names.length>0)}
@@ -244,7 +252,7 @@ export function App(){
             </div>
 
           </>}
-          {page===2&&<label className="search"><Search size={18}/><input placeholder="Search merchant or envelope" value={query} onChange={e=>{setSelected(new Set());setQuery(e.target.value)}}/></label>}
+          {page===2&&<label className="search"><Search size={18}/><input type="search" aria-label="Search merchant or envelope" placeholder="Search merchant or envelope" value={query} onChange={e=>{setSelected(new Set());setQuery(e.target.value)}}/></label>}
           {page===2&&filtered.length>0&&<div className="selectionBar">
             <label className="checkLabel"><input type="checkbox" checked={chosen.length===filtered.length}
               ref={el=>{if(el)el.indeterminate=chosen.length>0&&chosen.length<filtered.length}}
@@ -253,13 +261,13 @@ export function App(){
             <button className="danger" disabled={!chosen.length} onClick={()=>setDeleting(chosen)}>Delete selected ({chosen.length})</button>
           </div>}
           {filtered.slice(0,page?undefined:5).map((e,i)=><div className="tx" key={i}>
-            {page===2&&<input type="checkbox" aria-label={'Select '+e.name+' on '+label.slice(0,3)+' '+e.date} checked={selected.has(selectionKey(e,i))} onChange={event=>{
+            {page===2&&<label className="selectRow"><input type="checkbox" aria-label={'Select '+e.name+' on '+label.slice(0,3)+' '+e.date} checked={selected.has(selectionKey(e,i))} onChange={event=>{
               const next=new Set(selected)
               const key=selectionKey(e,i)
               if(event.target.checked)next.add(key)
               else next.delete(key)
               setSelected(next)
-            }}/>}
+            }}/></label>}
             {badge(e.id)}<div>{e.name}<small>{[names[e.id]||e.envelope,e.account,e.kind,e.id<0?'History only':'',label.slice(0,3)+' '+e.date].filter(Boolean).join(' · ')}</small>{page===2&&e.notes&&<small>{e.notes}</small>}{page===2&&e.details&&<small>{e.details.split('||').join(' · ').replaceAll('|',' $')}</small>}</div><b>{e.amount>0?'−':e.amount<0?'+':''}{money(Math.abs(e.amount))}</b>
             <button className="editPurchase" aria-label={'Edit '+e.name+' on '+label.slice(0,3)+' '+e.date} title="Edit transaction" onClick={()=>{setSelected(new Set());setEditing(e)}}><Pencil/></button>
           </div>)}
@@ -276,7 +284,7 @@ export function App(){
       history={demo?demoEntries.some(entry=>entry.id===managing):server.envelopes[managing].history}
       close={()=>setManaging(null)} submit={name=>manageEnvelope(managing,name)}/>}
     {funding&&<Funding cash={cash} names={names} remaining={remaining} used={used} close={()=>setFunding(false)} save={fund}/>}
-    <dialog ref={dialog}><form key={String(expense)+period+page} onSubmit={async event=>{
+    <dialog ref={dialog} aria-labelledby="create-title" onCancel={e=>{if(saving)e.preventDefault()}}><form key={String(expense)+period+page} onSubmit={async event=>{
       event.preventDefault()
       const data=new FormData(event.currentTarget)
       const name=String(data.get('name')).trim()
@@ -292,8 +300,14 @@ export function App(){
           if(expense)await request('expenses',{...payload,id:server.ids[Number(data.get('id'))],date:Number(date.slice(8))})
           else await request('envelopes',payload)
           dialog.current?.close()
-          if(destination)navigate(destination.offset)
-          else server.reload()
+          if(destination){
+            setQuery('')
+            navigate(destination.offset)
+            setNotice('Transaction saved in '+destination.label+'.')
+          }else{
+            server.reload()
+            setNotice('Envelope created.')
+          }
         }catch(e){
           const code=(e as Error).message
           if(code==='401')server.lock()
@@ -307,16 +321,18 @@ export function App(){
         localStorage.setItem(key,JSON.stringify(updated))
         setBooks(updated)
         dialog.current?.close()
+        setQuery('')
         navigate(destination.offset)
+        setNotice('Transaction saved in '+destination.label+'.')
       }
       else save({...budget,names:[...names,name],limits:[...limits,amount]})
       event.currentTarget.reset()
     }}>
-      <h2>Add {expense?'transaction':'envelope'}<button type="button" aria-label="Close" onClick={()=>dialog.current?.close()}><X/></button></h2>
+      <h2 id="create-title">Add {expense?'transaction':'envelope'}<button type="button" aria-label="Close" disabled={saving} onClick={()=>dialog.current?.close()}><X/></button></h2>
       <p>{expense?'Record a purchase':'Shared across all months'}{demo?' · Saved in this browser only':''}</p>
       {!expense&&<p>New envelopes start empty. Use Assign money to fill them from your balance.</p>}
       <label>{expense?'Merchant':'Envelope name'}<input name="name" required pattern=".*\S.*" maxLength={expense?45:256}/></label>
-      {expense&&<label>Expense ($)<input name="amount" type="number" min=".01" max="99999999" step=".01" required/></label>}
+      {expense&&<label>Expense ($)<input name="amount" type="number" inputMode="decimal" min=".01" max="99999999" step=".01" required/></label>}
       {expense&&<><label>Envelope<select name="id">{names.map((n,i)=><option key={i} value={i}>{n}</option>)}</select></label>
       <label>Date<input type="date" name="posted" min="1000-01-01" max="9999-12-31" defaultValue={page===2&&offset?period+'-01':targetDate} required/></label></>}
       {createError&&<p role="alert">{createError}</p>}

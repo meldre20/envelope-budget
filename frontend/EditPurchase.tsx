@@ -58,7 +58,7 @@ export function EditPurchase({entry,period,initial,save,onDelete,close,lock}:Pro
           setDirection(e.target.value)
           if(e.target.value==='credit')setSpending(false)
         }}><option value="debit">Money out (−)</option><option value="credit">Money in (+)</option></select></label>}
-        <label>Amount ($)<input name="amount" type="number" min={spending?'.01':'0'} max="99999999" step=".01" required defaultValue={(Math.abs(entry.amount)/100).toFixed(2)}/></label>
+        <label>Amount ($)<input name="amount" type="number" inputMode="decimal" min={spending?'.01':'0'} max="99999999" step=".01" required defaultValue={(Math.abs(entry.amount)/100).toFixed(2)}/></label>
         <label>Date<input type="date" min="1000-01-01" max="9999-12-31" required value={date} onChange={e=>setDate(e.target.value)}/></label>
         {imported&&<>
           <label>Account<input name="account" maxLength={256} defaultValue={entry.account}/></label>

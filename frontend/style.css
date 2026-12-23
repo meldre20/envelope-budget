@@ -154,3 +154,65 @@ dialog:has(.editFields){max-height:90dvh;overflow:auto}
 .manageEnvelope .deleteOne{color:#a5312b;min-height:36px}
 .manageEnvelope .deleteOne:disabled{color:#687870;opacity:1;cursor:not-allowed}
 @media(max-width:520px){.liveRow{gap:8px}.manageButton svg{display:none}.liveRow:has(.manageButton) .badge{display:none}}
+
+.periodControls{display:flex;align-items:center;gap:12px}
+.thisMonth{color:#125c4b;min-height:44px}
+.thisMonth:disabled{cursor:default}
+.selectRow{margin:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
+body:has(dialog[open]){overflow:hidden}
+dialog{overscroll-behavior:contain;scroll-padding-block:16px}
+@media(max-width:680px){
+  input,select,.editFields textarea{font-size:16px;min-width:0;max-width:100%}
+  input:not([type=checkbox]),select{min-height:46px}
+  button,.chartList button,.checkLabel,.manageButton,.editActions .deleteOne{min-height:44px}
+  button{touch-action:manipulation}
+  .primary{font-size:14px}
+  .heading>.primary,.historyTools>*{width:100%}
+  .historyTools input{width:100%;text-align:center}
+  .periodControls{width:100%;gap:8px}
+  .periodControls .month{flex:1;min-width:0;font-size:14px}
+  .month button,h2 button[aria-label=Close],.editPurchase{width:44px;flex:none}
+  .month button svg,.editPurchase svg,h2 button[aria-label=Close] svg{width:20px;height:20px}
+  .historyHeader{gap:10px}
+  .heading .periodControls{order:2}
+  .thisMonth{font-size:13px;flex:none}
+  .month span{text-align:center}
+  dialog{overflow-wrap:anywhere}
+  .chartTabs{display:flex}
+  .chartTabs button{flex:1;padding:6px}
+  .balance b{font-size:clamp(28px,8.5vw,38px)}
+  .numbers,.fundTotals,.fundBar{flex-wrap:wrap;row-gap:12px}
+  .numbers div+div{margin:0;padding:0;border:0}
+  .numbers{column-gap:20px}
+  .hero .numbers b,.fundTotals b,.fundBar b{font-size:18px}
+  .fundBar,.fundTotals{padding:14px}
+  h2{gap:8px;flex-wrap:wrap}
+  h2 button{flex:none}
+  .tx{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 6px;padding:9px 0}
+  .tx .badge{display:none}
+  .tx>div,.tx>b{grid-column:2;margin:0}
+  .tx>div{grid-row:1}
+  .tx>b{grid-row:2}
+  .tx>.editPurchase{grid-column:3;grid-row:1/3}
+  .selectRow{grid-column:1;grid-row:1/3;width:44px;margin-left:-10px;align-self:stretch;min-height:44px}
+  .tx small{font-size:13px;line-height:1.35}
+  .selectionBar .danger{width:100%}
+  dialog,dialog.funding,dialog:has(.editFields){max-height:94dvh;padding:14px 16px max(18px,env(safe-area-inset-bottom));overflow:auto}
+  dialog h2{margin-bottom:6px}
+  dialog h2 button{margin-right:-8px}
+  dialog form>.primary,.editActions .primary{width:100%}
+  .editActions{gap:8px}
+  .editActions .primary:not(.danger){order:-1}
+  .editActions button:not(.primary){padding-inline:12px}
+  .fundRows{max-height:none;overflow:visible}
+  .fundRows label{flex-wrap:wrap}
+  .fundRows span{flex:1;min-width:95px}
+  .fundRows input{width:min(145px,100%)}
+  .signin{margin:6dvh auto}
+  .signin article{padding:22px}
+}
+
+@media(max-width:680px) and (min-height:600px){
+  .fundTotals{position:sticky;top:0;z-index:1}
+  .fundRows input{scroll-margin-top:100px}
+}
