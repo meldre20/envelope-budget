@@ -77,7 +77,7 @@ export function Import({done,lock}:{done:(month:string,message:string)=>void,loc
       {!!rows.length&&<>
         <b>{rows.length} rows · {dollars.format(-spending.reduce((s,r)=>s+r.cents,0)/100)} spending before duplicates</b>
         <p>{new Set(spending.map(r=>r.envelope)).size} spending envelopes · {rows.filter(r=>r.transfer).length} transfer rows · {rows.flatMap(allocations).length} funding allocations. Allocations are saved as details, not monthly limits.</p>
-        <p>Only checked expenses count toward spending. Unchecked rows stay in history. New spending envelopes start at $0. Existing limits are preserved.</p>
+        <p>Only checked expenses count toward spending. Unchecked rows stay in history. New spending envelopes start at $0. Existing assignments are preserved.</p>
         <div className="csv"><table><thead><tr><th>Spend</th><th>Date</th><th>Name / Account</th><th>Envelope</th><th>Amount</th></tr></thead>
         <tbody>{rows.slice(page*25,page*25+25).map((r,i)=><tr key={i}>
           <td><input type="checkbox" aria-label={'Count as spending: '+r.name} checked={r.spending} disabled={busy||r.cents>=0||!r.envelope} onChange={e=>{setReport(undefined);setChanges({...changes,[page*25+i]:e.target.checked})}}/></td>
@@ -85,7 +85,7 @@ export function Import({done,lock}:{done:(month:string,message:string)=>void,loc
         </tr>)}</tbody></table></div>
         {rows.length>25&&<div className="options"><button disabled={!page} onClick={()=>setPage(page-1)}>Previous</button>Page {page+1} of {Math.ceil(rows.length/25)}<button disabled={(page+1)*25>=rows.length} onClick={()=>setPage(page+1)}>Next</button></div>}
         {report&&<div role="status">
-          <p><b>{report.imported} new rows · {report.duplicates} already imported · {report.new_envelopes} monthly envelopes to create</b></p>
+          <p><b>{report.imported} new rows · {report.duplicates} already imported · {report.new_envelopes} envelopes to create</b></p>
           {!!report.manual_matches&&<p role="alert">{report.manual_matches} possible matches with manual expenses. Remove overlapping rows from a copy of the CSV to avoid double counting.</p>}
           {!!report.changed_choices&&<p role="alert">{report.changed_choices} saved rows have different spending choices. Existing choices will be kept.</p>}
         </div>}

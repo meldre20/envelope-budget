@@ -1,7 +1,7 @@
 # Envelope Budget
 
 A single-household budgeting app with a React frontend, an Axum API and
-SQLite. Each month starts empty. Enter your available money, assign it to envelopes and record expenses. Amounts are stored in integer cents.
+SQLite. Cash and envelope balances carry forward across months. Enter your available money, assign it to envelopes and record expenses. Amounts are stored in integer cents.
 
 ## Start locally
 
@@ -47,7 +47,7 @@ Docker is only needed to access the old database.
 
 ## Money and envelopes
 
-1. Choose a month. If importing existing expenses already reflected in your balance, import them first.
+1. If importing existing expenses already reflected in your balance, import them first.
 2. Select **Set balance** and enter the cash you have now, including money already set aside. An unset balance stays blank until you enter it.
 3. Create envelopes on the Envelopes tab. Select **Assign money** and enter the amount you want remaining in each envelope. You can leave cash unassigned.
 4. Record a purchase. It reduces both your cash balance and the selected envelope. Moving money between envelopes leaves cash unchanged.
@@ -57,19 +57,48 @@ unassigned. Spending $40 on groceries leaves $960 in cash, $260 in groceries
 and $700 unassigned. If an envelope goes negative, the shortfall reduces
 unassigned cash. Saving new assignments covers past spending first.
 
-The balance is manual and monthly. There is no automatic rollover or bank
-balance sync. After a deposit, update **Money I have** to the new current
-balance. Existing expenses are included when setting the balance. Any expenses
-added later, including backdated imports, reduce it. History-only rows have no
-effect. Run the calculation tests with `node frontend/balances.test.mjs`.
+The balance is manual. After a deposit, update **Money I have** to your new
+current balance. Each envelope has one ongoing balance. Transactions marked
+history only never affect spending or cash.
+
+### Rename or delete an envelope
+
+On **Envelopes**, select **Manage** beside an envelope. Save a new name
+to update every month. Previous names stay reserved for that envelope so
+Goodbudget exports using an older label still match. You can rename an
+envelope back to one of its previous names.
+
+To delete an unused envelope, choose **Delete envelope**, review the name
+and confirm. Move any assigned money out first using **Assign money**.
+Transaction history blocks deletion even at a zero balance. This includes
+retained deleted records, imported credits and allocation details. The
+server checks eligibility again when you confirm. Deleted envelopes no
+longer appear in the app. Reusing the name creates a new identity.
+
+### Spending history
+
+Use the month controls below the balances to browse spending and transactions.
+In the chart, choose **All time** to include all recorded spending while
+keeping the transaction list on the selected month. Hover over a slice, tap
+it or focus it with the keyboard to see its envelope, amount and share.
+
+On upgrade, the latest month with a saved balance is the starting month.
+If no balance has been saved, setting one starts tracking in the current month.
+The app groups matching envelope names across months, preserves the starting
+month's assignments and subtracts spending from that month onward. Earlier
+purchases still appear in reports without being deducted again. Backdated
+corrections within the tracking period update live balances. Changing the
+report month does not change balances. No scheduled transaction system is in
+use, so any future-dated purchase you enter counts immediately.
+
+Run the calculation tests with `node frontend/balances.test.mjs`.
 
 ## Correct or delete transactions
 
 Select the pencil beside any transaction on Overview or Transactions.
 Change its merchant, expense amount, date or envelope and select **Save changes**.
-Choosing a different month loads that month’s envelopes. Create the destination
-envelope first if needed. The app moves the purchase, recalculates both months
-and opens the destination month. If another session edited the purchase,
+The same envelopes are available for every date. Moving a purchase updates
+both monthly reports and opens the destination month. If another session edited the purchase,
 refresh and review the latest values before trying again.
 
 For Goodbudget rows you can also change account, notes and direction. Money
@@ -94,7 +123,7 @@ your corrections and skips deleted rows.
 1. Use [Export CSV](https://goodbudget.com/help/customize-your-goodbudget/export-transactions/) above the Goodbudget transactions list. Keep the file outside the repository.
 2. Sign in and open **Transactions → Import Goodbudget CSV**. Choose a UTF-8 CSV with Date, Name (or Payee), Envelope and Amount. Account, Notes, Type and Details are optional. Use a decimal point for cents.
 3. Check the date order and expense sign first. Adjusting them resets individual selections. Review all pages, especially transfers, payments and fills. Clear the Spend checkbox for any row that should only appear in history.
-4. Select **Check database**. This stages records in a temporary table and rolls back the preview. Review the number of new monthly envelopes, existing imports and possible overlaps with manual expenses. No transactions are saved during this check.
+4. Select **Check database**. This stages records in a temporary table and rolls back the preview. Review the number of new envelopes, existing imports and possible overlaps with manual expenses. No transactions are saved during this check.
 5. Select **Import history**. The view jumps to the newest imported month. Use the month picker to explore older entries.
 
 All rows are saved, including unchecked rows. Only checked expenses reduce

@@ -1,9 +1,11 @@
+import {ManageEnvelope} from './ManageEnvelope'
+import {SpendingChart,color} from './SpendingChart'
 import {DeleteTransactions} from './DeleteTransactions'
 import {Funding} from './Funding'
-import {balances,money,cents} from './balances'
+import {balances,balanceTotals,money,cents} from './balances'
 import {Import} from './Import'
 import {EditPurchase} from './EditPurchase'
-import type {Entry,Month} from './api'
+import type {Entry} from './api'
 import {request, SignIn, useBudget} from './api'
 import {useState, useRef} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -12,10 +14,11 @@ import {Landscape} from './Landscape'
 import './style.css'
 
 const categories = ['Housing','Groceries','Transportation','Dining out','Entertainment']
-const colors = ['#217562','#ecaa54','#779de1','#e68273','#a18bd3']
 const icons = [House,ShoppingBasket,Car,Utensils,Popcorn]
 const now = new Date()
 const day = now.getDate()
+const targetDate=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(day).padStart(2,'0')].join('-')
+const currentLabel=now.toLocaleString('en-US',{month:'long',year:'numeric'})
 const initial = {
   funds:420000 as number|null,
   names:categories, limits:[180000,75000,45000,40000,35000],
@@ -36,6 +39,8 @@ const key = 'envelope-preview-v1'
 export function App(){
   const [selected,setSelected]=useState<Set<string>>(new Set())
   const [deleting,setDeleting]=useState<Entry[]|null>(null)
+  const [managing,setManaging]=useState<number|null>(null)
+  const [createError,setCreateError]=useState('')
   const [editing,setEditing]=useState<Entry|null>(null)
   const [notice,setNotice]=useState('')
   const [page,setPage]=useState(0)
@@ -57,33 +62,39 @@ export function App(){
   }
   function navigate(next:number){
     setSelected(new Set())
-    if(!demo)server.reload()
+    if(!demo&&next===offset)server.reload()
     setNotice('')
     setOffset(next)
   }
-  const budget=demo ? (books[label] ?? (offset===0?initial:{...initial,entries:[]})) : server.budget
+  const home=books[currentLabel]??initial
+  const budget=demo ? {...home,entries:books[label]?.entries??(offset===0?initial.entries:[])} : server.budget
   const {names,limits}=budget
   const entries:Entry[]=budget.entries
-  const {cash,spent,used,remaining,unassigned}=balances(budget.funds??null,limits,entries)
+  const monthly=balances(null,limits,entries).used
+  const demoEntries=demo?Object.values({[currentLabel]:initial,...books}).flatMap(b=>b.entries):[]
+  const lifetime=demo?balances(null,limits,demoEntries).used:server.lifetime
+  const used=demo?lifetime:server.used
+  const {cash,spent,remaining,unassigned}=balanceTotals(budget.funds??null,limits,used)
   const assign=<button className="primary" onClick={()=>setFunding(true)}><Wallet/>{cash===null?'Set balance':'Assign money'}</button>
   async function fund(balance:number,values:number[]){
     if(demo){
       save({...budget,funds:balance+spent,limits:values.map((value,i)=>value+used[i])})
     }else{
       try{
-        await request('funding',{month:period,cash:balance,revision:server.revision,
+        await request('funding',{cash:balance,revision:server.revision,
           envelopes:values.map((value,i)=>({id:server.ids[i],spent:used[i],remaining:value}))})
       }catch(e){
         const code=(e as Error).message
         if(code==='401'){setFunding(false);server.lock();return}
-        throw Error(code==='409'?'This month changed. Refresh the page before assigning money.':'Could not save. Check your connection and amounts.')
+        throw Error(code==='409'?'Your balances changed. Refresh the page before assigning money.':'Could not save. Check your connection and amounts.')
       }
       server.reload()
     }
     setFunding(false)
   }
   function save(next:Budget){
-    const updated={...books,[label]:next}
+    const updated={...books,[currentLabel]:{...home,names:next.names,limits:next.limits,funds:next.funds}}
+    updated[label]={...next}
     localStorage.setItem(key,JSON.stringify(updated))
     setBooks(updated)
     dialog.current?.close()
@@ -92,7 +103,7 @@ export function App(){
     const [year,m]=value.split('-').map(Number)
     const offset=(year-now.getFullYear())*12+m-1-now.getMonth()
     const label=new Date(year,m-1,1).toLocaleString('en-US',{month:'long',year:'numeric'})
-    return {label,offset,budget:books[label]??(offset===0?initial:{...initial,entries:[]})}
+    return {label,offset,budget:{...home,entries:books[label]?.entries??(offset===0?initial.entries:[])}}
   }
   async function editPurchase(value:string,next:Entry){
     if(!editing)return
@@ -112,17 +123,48 @@ export function App(){
     navigate(target.offset)
     setNotice('Transaction updated in '+target.label+'.')
   }
+  async function manageEnvelope(index:number,next:string|null){
+    const current=names[index]
+    if(next!==null&&names.some((n,i)=>i!==index&&n.toLowerCase()===next.toLowerCase()))throw Error('409')
+    if(demo){
+      const updatedNames=names.slice()
+      const updatedLimits=limits.slice()
+      if(next===null){
+        if(demoEntries.some(e=>e.id===index))throw Error('409')
+        if(limits[index])throw Error('422')
+        updatedNames.splice(index,1)
+        updatedLimits.splice(index,1)
+      }else updatedNames[index]=next
+      const updated=Object.fromEntries(Object.entries({[currentLabel]:initial,...books}).map(([month,book])=>[
+        month,{...book,names:updatedNames,limits:updatedLimits,entries:book.entries.map(e=>
+          next===null&&e.id>index?{...e,id:e.id-1}:e)}
+      ]))
+      localStorage.setItem(key,JSON.stringify(updated))
+      setBooks(updated)
+    }else{
+      const path='envelopes/'+server.ids[index]+(next===null?'/delete':'/rename')
+      try{await request(path,{current,name:next})}
+      catch(e){
+        if((e as Error).message!=='401')throw e
+        setManaging(null);server.lock();return
+      }
+      server.reload()
+    }
+    setManaging(null)
+    setNotice(next===null?'Deleted “'+current+'”.':'Renamed “'+current+'” to “'+next+'”.')
+  }
   function go(p:number){setSelected(new Set());setNotice('');setPage(p);setQuery('');window.scrollTo(0,0)}
   function open(isExpense:boolean){
     setSelected(new Set())
+    setCreateError('')
     setExpense(isExpense)
     dialog.current?.showModal()
   }
   function badge(i:number){
     if(i<0)return <span className="badge"><Wallet size={19}/></span>
     const Icon=icons[i]??Wallet
-    const color=colors[i%5]
-    return <span className="badge" style={{background:color+'1c',color}}><Icon size={19}/></span>
+    const shade=color(i)
+    return <span className="badge" style={{background:'color-mix(in srgb, '+shade+' 12%, white)',color:shade}}><Icon size={19}/></span>
   }
   const filtered=entries.filter(e=>[e.name,names[e.id],e.envelope,e.account,e.notes,e.kind].join(' ').toLowerCase().includes(query.toLowerCase()))
   function selectionKey(entry:Entry,index:number){
@@ -147,6 +189,7 @@ export function App(){
     setDeleting(null);setEditing(null)
     setSelected(new Set())
   }
+  const monthPicker=<div className="month"><button aria-label="Previous month" onClick={()=>navigate(offset-1)}><ChevronLeft/></button>{label}<button aria-label="Next month" onClick={()=>navigate(offset+1)}><ChevronRight/></button></div>
   const action=(isExpense:boolean)=><button className="primary" onClick={()=>open(isExpense)}><Plus size={17}/>Add {isExpense?'transaction':'envelope'}</button>
   return <>
     <header><div className="wrap bar">
@@ -159,7 +202,7 @@ export function App(){
     </div></header>
     <main className="wrap">
       <section className="heading"><h1>{pages[page]}</h1>
-        <div className="month"><button aria-label="Previous month" onClick={()=>navigate(offset-1)}><ChevronLeft/></button>{label}<button aria-label="Next month" onClick={()=>navigate(offset+1)}><ChevronRight/></button></div>
+        {page===2&&monthPicker}
         {action(page!==1 && names.length>0)}
       </section>
       {page===1&&<article className="fundBar">
@@ -173,27 +216,20 @@ export function App(){
         {!page&&<>
           <article className="hero"><Landscape/><div className="balance">Money I have<b>{cash===null?'Not set':money(cash)}</b></div>
           {assign}
-          <div className="numbers"><div>Left to assign<b className={(unassigned??0)<0?'negative':''}>{unassigned===null?'—':money(unassigned)}</b></div><div>Spent<b>{money(spent)}</b></div></div></article>
-          <article><h2>Spending by envelope</h2>
-            <div className="breakdown">
-              <svg viewBox="0 0 120 120" role="img" aria-label={money(spent)+' spent'}>
-                <circle cx="60" cy="60" r="51" fill="none" stroke="#eef1ed" strokeWidth="14"/>
-                {spent>0&&used.map((v,i)=><circle key={i} cx="60" cy="60" r="51" fill="none" stroke={colors[i%5]} strokeWidth="14" pathLength="100" strokeDasharray={Math.max(0,100*v/spent-.35)+' 100'} strokeDashoffset={-100*used.slice(0,i).reduce((a,b)=>a+b,0)/spent} transform="rotate(-90 60 60)"/>)}
-                <text x="60" y="60" textAnchor="middle" fontSize="19" fontWeight="bold">{budget.funds?Math.round(100*spent/budget.funds)+'%':'—'}</text>
-                <text x="60" y="74" textAnchor="middle" fontSize="9" fill="#63766e">of funds</text>
-              </svg>
-              <div className="legend">{names.map((n,i)=><div key={i}><i style={{background:colors[i%5]}}/>{n}<b>{money(used[i])}</b></div>)}</div>
-            </div>
-          </article>
+          <div className="numbers"><div>Left to assign<b className={(unassigned??0)<0?'negative':''}>{unassigned===null?'—':money(unassigned)}</b></div><div>In envelopes<b>{money(remaining.reduce((sum,n)=>sum+Math.max(0,n),0))}</b></div></div></article>
         </>}
-        {page!==2&&<article><h2>Envelopes{!page&&<button onClick={()=>go(1)}>View all <ArrowRight/></button>}</h2>
-          {!names.length&&<p>Add your first envelope to set a budget for {label}.</p>}<div className="row labels"><span>Envelope</span><span>Spent / Assigned</span><span>Available</span></div>
-          {names.slice(0,page?undefined:5).map((n,i)=><div className="row" key={i}>
-            <div>{badge(i)}{n}</div><div className="progress">{money(used[i])} / {money(limits[i])}<div><div style={{width:(limits[i]?Math.min(100,100*used[i]/limits[i]):used[i]?100:0)+'%',background:colors[i%5]}}/></div></div>
-            <b style={{color:used[i]>limits[i]?'#b24036':undefined}}>{money(remaining[i])}</b>
-          </div>)}
+        {page!==2&&<article className="liveEnvelopes"><h2>Envelope balances{!page&&<button onClick={()=>go(1)}>View all <ArrowRight/></button>}</h2>
+          {!names.length&&<p>Add an envelope to start assigning money.</p>}
+          <div className={page?'':'shortList'}>{names.map((n,i)=><div className="liveRow" key={i}>
+            {badge(i)}<span>{n}</span><b className={remaining[i]<0?'negative':''}>{money(remaining[i])}</b>
+            {page===1&&<button className="manageButton" aria-label={'Manage '+n} onClick={()=>setManaging(i)}><Pencil/>Manage</button>}
+          </div>)}</div>
         </article>}
-        {page!==1&&<article><h2>{page?'Transactions':'Recent transactions'}{!page&&<button onClick={()=>go(2)}>View all <ArrowRight/></button>}</h2>
+        {!page&&<>
+          <section className="historyHeader"><h2>Spending history</h2>{monthPicker}</section>
+          <SpendingChart names={names} monthly={monthly} lifetime={lifetime} label={label} loading={server.changingMonth}/>
+        </>}
+        {page!==1&&<article><h2>{page?'Transactions':label+' transactions'}{!page&&<button onClick={()=>go(2)}>View all <ArrowRight/></button>}</h2>
           {page===2&&!demo&&<>
             <div className="historyTools">
               <Import lock={server.lock} done={(month,message)=>{
@@ -227,53 +263,63 @@ export function App(){
             {badge(e.id)}<div>{e.name}<small>{[names[e.id]||e.envelope,e.account,e.kind,e.id<0?'History only':'',label.slice(0,3)+' '+e.date].filter(Boolean).join(' · ')}</small>{page===2&&e.notes&&<small>{e.notes}</small>}{page===2&&e.details&&<small>{e.details.split('||').join(' · ').replaceAll('|',' $')}</small>}</div><b>{e.amount>0?'−':e.amount<0?'+':''}{money(Math.abs(e.amount))}</b>
             <button className="editPurchase" aria-label={'Edit '+e.name+' on '+label.slice(0,3)+' '+e.date} title="Edit transaction" onClick={()=>{setSelected(new Set());setEditing(e)}}><Pencil/></button>
           </div>)}
-          {!filtered.length&&<p>{query?'No matching transactions.':'No transactions this month.'}</p>}
+          {!filtered.length&&<p>{server.changingMonth?'Loading transactions…':query?'No matching transactions.':'No transactions this month.'}</p>}
         </article>}
       </div>
     </main>
     {deleting&&<DeleteTransactions rows={deleting} month={label} cancel={()=>setDeleting(null)} remove={()=>remove(deleting)}/>}
     {editing&&<EditPurchase entry={editing} period={period}
       initial={names.map((name,i)=>({name,id:demo?i:server.ids[i]}))}
-      load={async value=>{
-        if(demo)return targetMonth(value).budget.names.map((name,id)=>({name,id}))
-        const target:Month=await (await request('budget/'+value)).json()
-        return target.envelopes
-      }}
       save={editPurchase} onDelete={()=>setDeleting([editing])} close={()=>setEditing(null)} lock={()=>{setEditing(null);server.lock()}}/>}
-    {funding&&<Funding month={label} cash={cash} names={names} remaining={remaining} used={used} close={()=>setFunding(false)} save={fund}/>}
-    <dialog ref={dialog}><form key={String(expense)} onSubmit={async event=>{
+    {managing!==null&&<ManageEnvelope current={names[managing]}
+      assigned={demo?limits[managing]>0:server.envelopes[managing].assigned}
+      history={demo?demoEntries.some(entry=>entry.id===managing):server.envelopes[managing].history}
+      close={()=>setManaging(null)} submit={name=>manageEnvelope(managing,name)}/>}
+    {funding&&<Funding cash={cash} names={names} remaining={remaining} used={used} close={()=>setFunding(false)} save={fund}/>}
+    <dialog ref={dialog}><form key={String(expense)+period+page} onSubmit={async event=>{
       event.preventDefault()
       const data=new FormData(event.currentTarget)
       const name=String(data.get('name')).trim()
+      const date=String(data.get('posted')??'')
+      const destination=expense?targetMonth(date.slice(0,7)):null
       const amount=expense?cents(String(data.get('amount'))):0
-      if(!expense&&names.some(n=>n.toLowerCase()===name.toLowerCase()))return alert('This envelope already exists.')
+      if(!expense&&names.some(n=>n.toLowerCase()===name.toLowerCase()))return setCreateError('This envelope already exists.')
       if(!demo){
         if(saving)return
         setSaving(true)
-        const payload={month:period,name,amount}
+        const payload={month:expense?date.slice(0,7):period,name,amount}
         try {
-          if(expense)await request('expenses',{...payload,id:server.ids[Number(data.get('id'))],date:Number(data.get('day'))})
+          if(expense)await request('expenses',{...payload,id:server.ids[Number(data.get('id'))],date:Number(date.slice(8))})
           else await request('envelopes',payload)
           dialog.current?.close()
-          server.reload()
+          if(destination)navigate(destination.offset)
+          else server.reload()
         }catch(e){
           const code=(e as Error).message
           if(code==='401')server.lock()
-          else alert(code==='409'?'This envelope already exists.':'Could not confirm the save. Check your budget before retrying.')
+          else setCreateError(code==='409'?'That name is in use or reserved for earlier imports.':'Could not confirm the save. Check your budget before retrying.')
         }finally{setSaving(false)}
         return
       }
-      if(expense)save({...budget,entries:[{name,amount,id:Number(data.get('id')),date:Number(data.get('day'))},...entries].sort((a,b)=>b.date-a.date)})
+      if(destination){
+        const next={name,amount,id:Number(data.get('id')),date:Number(date.slice(8))}
+        const updated={...books,[destination.label]:{...destination.budget,entries:[next,...destination.budget.entries].sort((a,b)=>b.date-a.date)}}
+        localStorage.setItem(key,JSON.stringify(updated))
+        setBooks(updated)
+        dialog.current?.close()
+        navigate(destination.offset)
+      }
       else save({...budget,names:[...names,name],limits:[...limits,amount]})
       event.currentTarget.reset()
     }}>
       <h2>Add {expense?'transaction':'envelope'}<button type="button" aria-label="Close" onClick={()=>dialog.current?.close()}><X/></button></h2>
-      <p>{label}{demo?' · Saved in this browser only':''}</p>
+      <p>{expense?'Record a purchase':'Shared across all months'}{demo?' · Saved in this browser only':''}</p>
       {!expense&&<p>New envelopes start empty. Use Assign money to fill them from your balance.</p>}
       <label>{expense?'Merchant':'Envelope name'}<input name="name" required pattern=".*\S.*" maxLength={expense?45:256}/></label>
       {expense&&<label>Expense ($)<input name="amount" type="number" min=".01" max="99999999" step=".01" required/></label>}
       {expense&&<><label>Envelope<select name="id">{names.map((n,i)=><option key={i} value={i}>{n}</option>)}</select></label>
-      <label>Day of month<input type="number" name="day" min="1" max={new Date(month.getFullYear(),month.getMonth()+1,0).getDate()} defaultValue={offset?1:day} required/></label></>}
+      <label>Date<input type="date" name="posted" min="1000-01-01" max="9999-12-31" defaultValue={page===2&&offset?period+'-01':targetDate} required/></label></>}
+      {createError&&<p role="alert">{createError}</p>}
       <button disabled={saving} className="primary">Save {expense?'transaction':'envelope'}</button>
     </form></dialog>
   </>

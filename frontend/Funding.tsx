@@ -3,7 +3,6 @@ import {X} from 'lucide-react'
 import {money,cents} from './balances'
 
 type Props={
-  month:string
   cash:number|null
   names:string[]
   used:number[]
@@ -14,7 +13,7 @@ type Props={
 
 const dollars=(value:number)=>(value/100).toFixed(2)
 
-export function Funding({month,cash,names,used,remaining,close,save}:Props){
+export function Funding({cash,names,used,remaining,close,save}:Props){
   const dialog=useRef<HTMLDialogElement>(null)
   const [balance,setBalance]=useState(cash===null?'':dollars(cash))
   const [values,setValues]=useState(()=>remaining.map(n=>dollars(Math.max(0,n))))
@@ -36,7 +35,7 @@ export function Funding({month,cash,names,used,remaining,close,save}:Props){
       catch(e){setError((e as Error).message);setPending(false)}
     }}>
       <h2>Assign money<button disabled={pending} type="button" onClick={close} aria-label="Close"><X/></button></h2>
-      <p>{month} · Enter what you have now, after expenses already recorded. Include money already in your envelopes.</p>
+      <p>Enter what you have now, after expenses already recorded. Include money already in your envelopes.</p>
       <label>Money I have ($)
         <input autoFocus required type="number" min="0" max="99999999" step=".01" placeholder="0.00" value={balance} onChange={e=>setBalance(e.target.value)}/>
       </label>
@@ -47,7 +46,7 @@ export function Funding({month,cash,names,used,remaining,close,save}:Props){
       {names.length?<p>Set how much should be left in each envelope today. Past spending stays recorded.</p>:<p>Save your balance, then add envelopes to start assigning money.</p>}
       <div className="fundRows">
         {names.map((name,i)=><label key={i}>
-          <span>{name}<small>{money(used[i])} spent</small></span>
+          <span>{name}<small>{money(used[i])} spent since setup</small></span>
           <input type="number" aria-label={name+' remaining dollars'} min="0" step=".01" max="99999999" placeholder="0.00" value={values[i]} onFocus={e=>e.target.select()} onChange={e=>update(i,e.target.value)}/>
         </label>)}
       </div>

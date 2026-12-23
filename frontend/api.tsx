@@ -5,7 +5,7 @@ export type Entry = {import_id?:number|null, expense_id?:number|null, revision?:
 export type Month = {
   funds:number|null
   revision:number
-  envelopes: {id:number, name:string, amount:number}[]
+  envelopes: {id:number, name:string, amount:number, spent:number, lifetime:number, assigned:boolean, history:boolean}[]
   entries: Entry[]
 }
 
@@ -30,6 +30,7 @@ export async function request(path:string, body?:object, signal?:AbortSignal) {
 export function useBudget(month:string, demo:boolean) {
   const [state,setState] = useState<'loading'|'ready'|'locked'|'error'>('loading')
   const [data,setData] = useState<Month>({funds:null,revision:0,envelopes:[],entries:[]})
+  const [loadedMonth,setLoadedMonth]=useState('')
   const [revision,setRevision] = useState(0)
   function reload(){
     setState('loading')
@@ -46,6 +47,7 @@ export function useBudget(month:string, demo:boolean) {
       .then(response=>response.json())
       .then(result=>{
         if(controller.signal.aborted)return
+        setLoadedMonth(month)
         setData(result)
         setState('ready')
       }).catch(error=>{
@@ -60,9 +62,10 @@ export function useBudget(month:string, demo:boolean) {
     funds:data.funds,
     names:data.envelopes.map(e=>e.name),
     limits:data.envelopes.map(e=>e.amount),
-    entries:data.entries.map(e=>({...e,id:ids.indexOf(e.id)}))
+    entries:loadedMonth!==month?[]:data.entries.map(e=>({...e,id:ids.indexOf(e.id)}))
   }
-  return {state,lock,reload,budget,ids,revision:data.revision}
+  return {state,lock,reload,budget,ids,envelopes:data.envelopes,changingMonth:!demo&&loadedMonth!==month,revision:data.revision,
+    used:data.envelopes.map(e=>e.spent), lifetime:data.envelopes.map(e=>e.lifetime)}
 }
 
 export function SignIn({reload}:{reload:()=>void}){

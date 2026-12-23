@@ -6,6 +6,10 @@ export function balances(funds:number|null, limits:number[], entries:{id:number,
   for(const entry of entries){
     if(entry.id>=0 && entry.id<used.length) used[entry.id]+=entry.amount
   }
+  return balanceTotals(funds,limits,used)
+}
+
+export function balanceTotals(funds:number|null,limits:number[],used:number[]){
   const spent=used.reduce((sum,value)=>sum+value,0)
   const cash=funds===null?null:funds-spent
   const remaining=limits.map((limit,i)=>limit-used[i])
