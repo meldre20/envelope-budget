@@ -1,13 +1,12 @@
 # Envelope Budget
 
 A single-household budgeting app with a React frontend, an Axum API and
-PostgreSQL. Each month starts empty. Enter your available money, assign it to envelopes and record expenses. Amounts are stored in integer cents.
+SQLite. Each month starts empty. Enter your available money, assign it to envelopes and record expenses. Amounts are stored in integer cents.
 
 ## Start locally
 
-Install Rust and Cargo, Node.js and npm, OpenSSL, Bash and Docker Compose v2.
-Run this from the repository root. The script tries to start Docker Desktop
-when the desktop-linux context is selected. For other contexts, start Docker first.
+Install Rust and Cargo, a C compiler, Node.js and npm, and Bash.
+SQLite is bundled with the Rust driver. Run from the repository root.
 
 ```sh
 ./start.sh
@@ -18,14 +17,33 @@ Open **http://localhost:3000** or **http://127.0.0.1:3000**. There is no usernam
 public registration or default password. Anyone with the password shares
 full access to the same budget.
 
-The script generates the PostgreSQL password in `.env.db-password` and stores
-an Argon2id hash in `.env.owner-hash`. Both are ignored by Git. Keep the
-database password with the Compose volume. Changing that file does not change
-the password on an existing database. SQLx runs migrations at startup.
+The script saves the password hash in `.env.owner-hash`. SQLite creates
+`budget.db` in the project root and SQLx applies migrations on startup.
+Both files are ignored by Git. Stop with Ctrl+C. To back up the budget,
+stop the app and copy `budget.db` to a private location. Run
+`./start.sh --reset-password` with the app stopped to change the password.
 
-Stop the app with Ctrl+C. Run `POSTGRES_PASSWORD="$(cat .env.db-password)" docker compose stop db`
-to stop PostgreSQL while retaining data. Run `./start.sh --reset-password`
-with the app stopped to replace the household password.
+### Moving an existing PostgreSQL budget
+
+The first SQLite launch starts empty. It leaves the old Docker volume untouched.
+If you have existing data, stop the app after the first launch, before entering
+anything. Back up PostgreSQL first. With the original Docker context, volume,
+and `.env.db-password` available, run from the same project directory:
+
+```sh
+export POSTGRES_PASSWORD="$(cat .env.db-password)"
+docker compose -f compose.postgres.yaml up -d --wait db
+python3 migrate_postgres.py
+docker compose -f compose.postgres.yaml stop db
+unset POSTGRES_PASSWORD
+./start.sh
+```
+
+The one-time utility requires Python 3 with SQLite 3.38+ and the previous
+four PostgreSQL migrations. It reads a consistent snapshot, copies all four
+tables in one transaction and refuses a nonempty destination. Verify the
+reported counts and monthly balances before retiring the old volume.
+Docker is only needed to access the old database.
 
 ## Money and envelopes
 
@@ -67,9 +85,8 @@ matching dates and names but no account default to history only. Back up your da
 Limits are 8 MiB of CSV, 50,000 rows and 12 MiB of JSON per request.
 Allow that request size in any reverse proxy.
 
-Database errors show the failed stage and PostgreSQL code when available.
-The database user needs permission to create temporary tables. Restart the
-app after upgrades to apply migrations. Run CSV tests with `node frontend/goodbudget.test.mjs` on Node 24 or later.
+Restart the app after upgrades to apply migrations. Run CSV tests with
+`node frontend/goodbudget.test.mjs` on Node 24 or later.
 
 ## Development and tests
 
@@ -78,17 +95,10 @@ For live reload, start the API with
 `cd frontend && npm run dev` in a second terminal. Open http://127.0.0.1:5173.
 Vite proxies /api to Rust. To view the separate offline demo, run
 `npm run preview` in frontend and open dist/preview.html as a local file.
-The demo uses browser storage. It never imports sample data into PostgreSQL.
+The demo uses browser storage. It never imports sample data into SQLite.
 
-With the local Compose database running, run the following from the root.
-
-```sh
-DATABASE_URL="postgres://envelope:$(cat .env.db-password)@127.0.0.1:5432/envelope" cargo test
-```
-
-The SQLx test creates a separate test database and exercises the HTTP router
-including anonymous access, session handling, origin checks and persistence.
-Use a development PostgreSQL role with permission to create test databases.
+Run `cargo test` from the root. SQLx creates an isolated SQLite test database
+for the HTTP router tests.
 
 ## Hosting
 
@@ -97,8 +107,9 @@ Keep the local setup private. For hosting, build the frontend with
 from the repository root. Supply the following environment variables to
 the server through a secret manager or protected service configuration.
 
-- `DATABASE_URL` points to a dedicated PostgreSQL database. Grant schema
-  migration and data access within that database only.
+- `DATABASE_URL` points to a private, writable SQLite file on local storage,
+  e.g. `sqlite:///var/lib/envelope/budget.db?mode=rwc`. Restrict access to
+  its directory to the application account.
 - `OWNER_HASH` is the exact output of `cargo run --quiet -- hash-password`.
   Preserve the dollar signs in the hash.
 - `APP_ORIGIN` is the exact HTTPS origin, e.g. `https://budget.example.org`
@@ -106,9 +117,8 @@ the server through a secret manager or protected service configuration.
 
 Run `./target/release/envelope-budget` from the repository root. Put an HTTPS
 reverse proxy on the same host in front of 127.0.0.1:3000, preserve Origin,
-disable API caching and rate-limit login attempts per client. Keep database
-ports private. Serve only the app through the proxy, never the project directory
-or Vite dev server. Back up PostgreSQL before storing real financial data.
+disable API caching and rate-limit login attempts per client. Serve only the app through the proxy, never the project directory
+or Vite dev server. Back up SQLite before storing real financial data.
 
 Use one application process. Sessions expire after 12 hours or a restart.
 The server permits six login attempts per minute across the household.
