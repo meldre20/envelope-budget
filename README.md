@@ -63,6 +63,32 @@ balance. Existing expenses are included when setting the balance. Any expenses
 added later, including backdated imports, reduce it. History-only rows have no
 effect. Run the calculation tests with `node frontend/balances.test.mjs`.
 
+## Correct or delete transactions
+
+Select the pencil beside any transaction on Overview or Transactions.
+Change its merchant, expense amount, date or envelope and select **Save changes**.
+Choosing a different month loads that month’s envelopes. Create the destination
+envelope first if needed. The app moves the purchase, recalculates both months
+and opens the destination month. If another session edited the purchase,
+refresh and review the latest values before trying again.
+
+For Goodbudget rows you can also change account, notes and direction. Money
+in is history only. For money out, select **Count as spending** and choose
+an envelope to include the amount in your budget.
+
+To remove one transaction, select **Delete** in its edit dialog and confirm.
+Canceling the confirmation keeps your unsaved edits.
+
+On **Transactions**, select rows individually or use **Select all** for the
+current month and search results. Changing the search or month clears the
+selection. Review the count and spending change before confirming deletion.
+If any selected record has changed, the entire operation is canceled.
+
+Deleted rows are hidden and excluded from calculations. Their records
+remain in SQLite. There is no undo in the app. Original Goodbudget fields
+are kept for duplicate detection so importing the same file again preserves
+your corrections and skips deleted rows.
+
 ## Goodbudget history
 
 1. Use [Export CSV](https://goodbudget.com/help/customize-your-goodbudget/export-transactions/) above the Goodbudget transactions list. Keep the file outside the repository.
@@ -77,7 +103,7 @@ budget totals. New spending envelopes start at $0. Use **Assign money** to fill 
 
 A batch is applied atomically. Reimporting identical rows skips previously
 imported occurrences and keeps the original spending choices. Identical
-purchases within one file are preserved. Edited rows can count as new. A manual expense with the same date, envelope,
+purchases within one file are preserved. Rows changed in the source CSV can count as new. A manual expense with the same date, envelope,
 merchant and amount triggers a warning. Resolve overlaps in a copy of the CSV
 before saving. The importer preserves funding splits as transaction details
 without inferring monthly spending limits. Balanced envelope movements with
@@ -124,4 +150,4 @@ Use one application process. Sessions expire after 12 hours or a restart.
 The server permits six login attempts per minute across the household.
 All budget reads and writes require a session. Writes also require the
 configured Origin and X-Budget header. The public frontend contains no
-household records. Bank sync and editing existing entries are not implemented.
+household records. Bank sync is not implemented.

@@ -122,3 +122,21 @@ button:disabled{opacity:.6;cursor:wait}
 .funding .primary{width:100%}
 b.negative,.numbers b.negative{color:#a52c20}
 @media(max-width:540px){.fundBar{gap:14px;justify-content:space-between}.fundBar button{width:100%}.funding{padding:17px}}
+.editPurchase{width:40px;height:40px;flex:none;color:#176652;border-radius:10px}
+.editPurchase:hover,.editPurchase:focus-visible{background:#e4f2eb}
+.editFields{padding:0;margin:0;border:0;min-width:0}
+.editFields input,.editFields select{min-width:0;max-width:100%}
+.editActions{display:flex;align-items:center;gap:12px;margin-top:12px}
+@media(max-width:480px){.tx{gap:6px}.tx .badge{display:none}.editPurchase{width:38px;height:44px}}
+.selectionBar,.checkLabel{display:flex;align-items:center;gap:10px}
+.selectionBar{justify-content:space-between;flex-wrap:wrap;margin:12px 0}
+.checkLabel{margin:0;min-height:40px;cursor:pointer}
+.tx input[type=checkbox],.checkLabel input{width:18px;height:18px;margin:0;accent-color:#125c4b;flex:none;cursor:pointer}
+.tx:has(input:checked){background:#eef7f0}
+.danger{background:#a5312b;color:white;border-radius:9px;padding:11px 14px}
+.danger:disabled{background:#eee;color:#636363;opacity:1}
+.editFields textarea{display:block;width:100%;font:inherit;resize:vertical;padding:10px;border:1px solid #ccd8d2;border-radius:8px;margin-top:6px}
+dialog:has(.editFields){max-height:90dvh;overflow:auto}
+
+.editActions .deleteOne{color:#a5312b;margin-right:auto;min-height:42px}
+.editActions{flex-wrap:wrap}

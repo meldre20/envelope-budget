@@ -1,8 +1,8 @@
 import {useEffect, useState} from 'react'
 import {Mail} from 'lucide-react'
 
-export type Entry = {name:string, amount:number, id:number, date:number, account?:string, notes?:string, envelope?:string, kind?:string, details?:string}
-type Month = {
+export type Entry = {import_id?:number|null, expense_id?:number|null, revision?:number|null, name:string, amount:number, id:number, date:number, account?:string, notes?:string, envelope?:string, kind?:string, details?:string}
+export type Month = {
   funds:number|null
   revision:number
   envelopes: {id:number, name:string, amount:number}[]

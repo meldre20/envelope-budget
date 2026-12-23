@@ -36,3 +36,23 @@ test('zero and exact decimal amounts',()=>{
   assert.ok(Number.isNaN(cents('2.001')))
   assert.equal(balances(0,[],[]).cash,0)
 })
+
+test('correcting a purchase replaces spending and frees any previous shortfall',()=>{
+  const before=balances(10000,[3000,5000],[{id:0,amount:3500}])
+  assert.deepEqual(before.remaining,[-500,5000])
+  assert.equal(before.cash,6500)
+  assert.equal(before.unassigned,1500)
+  const after=balances(10000,[3000,5000],[{id:1,amount:2250}])
+  assert.deepEqual(after.remaining,[3000,2750])
+  assert.equal(after.cash,7750)
+  assert.equal(after.unassigned,2000)
+})
+
+test('deleting expenses restores cash, envelope money and unassigned shortfall',()=>{
+  const entries=[{id:0,amount:4000},{id:1,amount:500},{id:-1,amount:-200}]
+  const before=balances(10000,[3000,5000],entries)
+  const after=balances(10000,[3000,5000],entries.slice(2))
+  assert.equal(after.cash-before.cash,4500)
+  assert.deepEqual(after.remaining,[3000,5000])
+  assert.equal(after.unassigned-before.unassigned,1000)
+})

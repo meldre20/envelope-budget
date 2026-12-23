@@ -1,11 +1,13 @@
+import {DeleteTransactions} from './DeleteTransactions'
 import {Funding} from './Funding'
 import {balances,money,cents} from './balances'
 import {Import} from './Import'
-import type {Entry} from './api'
+import {EditPurchase} from './EditPurchase'
+import type {Entry,Month} from './api'
 import {request, SignIn, useBudget} from './api'
 import {useState, useRef} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Mail,Plus,ArrowRight,ChevronLeft,ChevronRight,House,ShoppingBasket,Car,Utensils,Popcorn,Wallet, X, Search} from 'lucide-react'
+import {Mail,Plus,ArrowRight,ChevronLeft,ChevronRight,House,ShoppingBasket,Car,Utensils,Popcorn,Wallet, X, Search, Pencil} from 'lucide-react'
 import {Landscape} from './Landscape'
 import './style.css'
 
@@ -32,6 +34,9 @@ const pages = ['Overview','Envelopes','Transactions']
 const demo = typeof location==='undefined' || location.protocol==='file:'
 const key = 'envelope-preview-v1'
 export function App(){
+  const [selected,setSelected]=useState<Set<string>>(new Set())
+  const [deleting,setDeleting]=useState<Entry[]|null>(null)
+  const [editing,setEditing]=useState<Entry|null>(null)
   const [notice,setNotice]=useState('')
   const [page,setPage]=useState(0)
   const [offset,setOffset]=useState(0)
@@ -51,6 +56,7 @@ export function App(){
     if(server.state==='error')return <main className="signin"><p>Could not load your budget.</p><button onClick={server.reload}>Try again</button></main>
   }
   function navigate(next:number){
+    setSelected(new Set())
     if(!demo)server.reload()
     setNotice('')
     setOffset(next)
@@ -82,8 +88,33 @@ export function App(){
     setBooks(updated)
     dialog.current?.close()
   }
-  function go(p:number){setPage(p);setQuery('');window.scrollTo(0,0)}
+  function targetMonth(value:string){
+    const [year,m]=value.split('-').map(Number)
+    const offset=(year-now.getFullYear())*12+m-1-now.getMonth()
+    const label=new Date(year,m-1,1).toLocaleString('en-US',{month:'long',year:'numeric'})
+    return {label,offset,budget:books[label]??(offset===0?initial:{...initial,entries:[]})}
+  }
+  async function editPurchase(value:string,next:Entry){
+    if(!editing)return
+    const target=targetMonth(value)
+    if(demo){
+      const source={...budget,entries:entries.filter(e=>e!==editing)}
+      const dest=value===period?source:target.budget
+      const updated={...books,[label]:source,[target.label]:{...dest,entries:[next,...dest.entries].sort((a,b)=>b.date-a.date)}}
+      localStorage.setItem(key,JSON.stringify(updated))
+      setBooks(updated)
+    }else{
+      const path=editing.import_id!=null?'history/'+editing.import_id:'expenses/'+editing.expense_id
+      await request(path,{...next,month:value,revision:editing.revision})
+    }
+    setEditing(null)
+    setQuery('')
+    navigate(target.offset)
+    setNotice('Transaction updated in '+target.label+'.')
+  }
+  function go(p:number){setSelected(new Set());setNotice('');setPage(p);setQuery('');window.scrollTo(0,0)}
   function open(isExpense:boolean){
+    setSelected(new Set())
     setExpense(isExpense)
     dialog.current?.showModal()
   }
@@ -94,13 +125,35 @@ export function App(){
     return <span className="badge" style={{background:color+'1c',color}}><Icon size={19}/></span>
   }
   const filtered=entries.filter(e=>[e.name,names[e.id],e.envelope,e.account,e.notes,e.kind].join(' ').toLowerCase().includes(query.toLowerCase()))
+  function selectionKey(entry:Entry,index:number){
+    if(demo)return 'demo-'+index
+    return [entry.expense_id,entry.import_id,entry.revision].join(':')
+  }
+  const chosen=filtered.filter((entry,i)=>selected.has(selectionKey(entry,i)))
+  async function remove(rows:Entry[]){
+    if(demo){
+      const removed=new Set(rows)
+      save({...budget,entries:entries.filter(entry=>!removed.has(entry))})
+    }else{
+      const items=rows.map(e=>({source:e.import_id!=null?'imported':'manual',id:e.import_id??e.expense_id,revision:e.revision}))
+      try{await request('transactions/delete',{month:period,items})}
+      catch(e){
+        if((e as Error).message!=='401')throw e
+        setDeleting(null);setEditing(null);setSelected(new Set());server.lock();return
+      }
+      server.reload()
+    }
+    setNotice('Deleted '+rows.length+(rows.length===1?' transaction.':' transactions.'))
+    setDeleting(null);setEditing(null)
+    setSelected(new Set())
+  }
   const action=(isExpense:boolean)=><button className="primary" onClick={()=>open(isExpense)}><Plus size={17}/>Add {isExpense?'transaction':'envelope'}</button>
   return <>
     <header><div className="wrap bar">
       <strong><span><Mail size={23}/></span>Envelope</strong>
       <nav>{pages.map((name,i)=><button key={name} className={page===i?'active':''} onClick={()=>go(i)}>{name}</button>)}</nav>
       {demo?<small>Demo data</small>:<button className="logout" onClick={async()=>{
-        try {await request('logout',{});setQuery('');setPage(0);server.lock()}
+        try {await request('logout',{});setSelected(new Set());setQuery('');setPage(0);server.lock()}
         catch {alert('Sign out failed. Please retry.')}
       }}>Sign out</button>}
     </div></header>
@@ -115,6 +168,7 @@ export function App(){
         {assign}
       </article>}
       {page!==2&&unassigned!==null&&unassigned<0&&<p role="alert">Your envelopes exceed your remaining cash by {money(-unassigned)}. Adjust your assignments.</p>}
+      {notice&&<p role="status">{notice}</p>}
       <div className={page?'':'grid'}>
         {!page&&<>
           <article className="hero"><Landscape/><div className="balance">Money I have<b>{cash===null?'Not set':money(cash)}</b></div>
@@ -152,14 +206,40 @@ export function App(){
                 if(year&&m)navigate((year-now.getFullYear())*12+m-1-now.getMonth())
               }}/>
             </div>
-            {notice&&<p role="status">{notice}</p>}
+
           </>}
-          {page===2&&<label className="search"><Search size={18}/><input placeholder="Search merchant or envelope" value={query} onChange={e=>setQuery(e.target.value)}/></label>}
-          {filtered.slice(0,page?undefined:5).map((e,i)=><div className="tx" key={i}>{badge(e.id)}<div>{e.name}<small>{[names[e.id]||e.envelope,e.account,e.kind,e.id<0?'History only':'',label.slice(0,3)+' '+e.date].filter(Boolean).join(' · ')}</small>{page===2&&e.notes&&<small>{e.notes}</small>}{page===2&&e.details&&<small>{e.details.split('||').join(' · ').replaceAll('|',' $')}</small>}</div><b>{e.amount>0?'−':e.amount<0?'+':''}{money(Math.abs(e.amount))}</b></div>)}
+          {page===2&&<label className="search"><Search size={18}/><input placeholder="Search merchant or envelope" value={query} onChange={e=>{setSelected(new Set());setQuery(e.target.value)}}/></label>}
+          {page===2&&filtered.length>0&&<div className="selectionBar">
+            <label className="checkLabel"><input type="checkbox" checked={chosen.length===filtered.length}
+              ref={el=>{if(el)el.indeterminate=chosen.length>0&&chosen.length<filtered.length}}
+              onChange={e=>setSelected(new Set(e.target.checked?filtered.map(selectionKey):[]))}/>
+              Select all {filtered.length}{query?' matches':''}</label>
+            <button className="danger" disabled={!chosen.length} onClick={()=>setDeleting(chosen)}>Delete selected ({chosen.length})</button>
+          </div>}
+          {filtered.slice(0,page?undefined:5).map((e,i)=><div className="tx" key={i}>
+            {page===2&&<input type="checkbox" aria-label={'Select '+e.name+' on '+label.slice(0,3)+' '+e.date} checked={selected.has(selectionKey(e,i))} onChange={event=>{
+              const next=new Set(selected)
+              const key=selectionKey(e,i)
+              if(event.target.checked)next.add(key)
+              else next.delete(key)
+              setSelected(next)
+            }}/>}
+            {badge(e.id)}<div>{e.name}<small>{[names[e.id]||e.envelope,e.account,e.kind,e.id<0?'History only':'',label.slice(0,3)+' '+e.date].filter(Boolean).join(' · ')}</small>{page===2&&e.notes&&<small>{e.notes}</small>}{page===2&&e.details&&<small>{e.details.split('||').join(' · ').replaceAll('|',' $')}</small>}</div><b>{e.amount>0?'−':e.amount<0?'+':''}{money(Math.abs(e.amount))}</b>
+            <button className="editPurchase" aria-label={'Edit '+e.name+' on '+label.slice(0,3)+' '+e.date} title="Edit transaction" onClick={()=>{setSelected(new Set());setEditing(e)}}><Pencil/></button>
+          </div>)}
           {!filtered.length&&<p>{query?'No matching transactions.':'No transactions this month.'}</p>}
         </article>}
       </div>
     </main>
+    {deleting&&<DeleteTransactions rows={deleting} month={label} cancel={()=>setDeleting(null)} remove={()=>remove(deleting)}/>}
+    {editing&&<EditPurchase entry={editing} period={period}
+      initial={names.map((name,i)=>({name,id:demo?i:server.ids[i]}))}
+      load={async value=>{
+        if(demo)return targetMonth(value).budget.names.map((name,id)=>({name,id}))
+        const target:Month=await (await request('budget/'+value)).json()
+        return target.envelopes
+      }}
+      save={editPurchase} onDelete={()=>setDeleting([editing])} close={()=>setEditing(null)} lock={()=>{setEditing(null);server.lock()}}/>}
     {funding&&<Funding month={label} cash={cash} names={names} remaining={remaining} used={used} close={()=>setFunding(false)} save={fund}/>}
     <dialog ref={dialog}><form key={String(expense)} onSubmit={async event=>{
       event.preventDefault()
