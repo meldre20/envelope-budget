@@ -5,6 +5,10 @@ umask 077
 
 export DATABASE_URL="${DATABASE_URL:-sqlite://budget.db?mode=rwc}"
 
+case "${1:-}" in
+  backup|backups|restore) exec cargo run --quiet -- "$@" ;;
+esac
+
 cargo build
 if [[ ! -s .env.owner-hash || ${1:-} == --reset-password ]]; then
   hash=$(cargo run --quiet -- hash-password)

@@ -12,3 +12,4 @@
 *.db-*
 
 /ROADMAP.md
+*.db.lock

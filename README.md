@@ -19,9 +19,43 @@ full access to the same budget.
 
 The script saves the password hash in `.env.owner-hash`. SQLite creates
 `budget.db` in the project root and SQLx applies migrations on startup.
-Both files are ignored by Git. Stop with Ctrl+C. To back up the budget,
-stop the app and copy `budget.db` to a private location. Run
+Both files are ignored by Git. Stop with Ctrl+C. Run
 `./start.sh --reset-password` with the app stopped to change the password.
+
+### Back up and restore SQLite
+
+Each launch saves a verified snapshot of an existing, nonempty database
+before applying migrations. If the snapshot fails, startup stops. The app
+keeps the ten most recent startup snapshots. Manual and pre-restore copies
+remain until you remove them.
+
+```sh
+./start.sh backup
+./start.sh backups
+```
+
+The first command takes a snapshot even while the app is running. The
+second lists full paths. Names include the UTC date and time. By default
+copies live under `~/.local/state/envelope-budget/backups/budget.db/`.
+The app uses `XDG_STATE_HOME` when set. Set `BUDGET_BACKUP_DIR` to a
+dedicated private directory to override the location. Use separate directories
+for databases with the same filename. Keep the same environment for every
+command. The directory must be owner-only (0700). Copies are private (0600)
+and unencrypted. Keep a separate protected copy off the machine.
+
+To restore, stop the server and close other database tools. Choose a trusted
+file from the list and substitute its full path below.
+
+```sh
+./start.sh restore "/full/path/to/backup.db"
+./start.sh
+```
+
+Restore checks and migrates a temporary copy, preserves the current database
+as a `pre-restore-` snapshot, then atomically replaces the database. To undo,
+restore that pre-restore file. The password remains unchanged. These commands
+also work directly on the compiled Linux or macOS binary with `DATABASE_URL`
+set. Local file access is required.
 
 ### Moving an existing PostgreSQL budget
 

@@ -1,4 +1,5 @@
 mod auth;
+mod backup;
 mod budget;
 mod envelopes;
 mod import;
@@ -63,6 +64,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::args().nth(1).as_deref() == Some("hash-password") {
         return auth::generate();
     }
+    let url = env::var("DATABASE_URL")?;
+    let storage = backup::Storage::new(&url)?;
+    if let Some(command) = env::args().nth(1) {
+        return storage.command(&command, env::args().nth(2)).await;
+    }
     let hash = env::var("OWNER_HASH")?;
     let parsed = argon2::PasswordHash::new(&hash).map_err(|_| "Invalid OWNER_HASH")?;
     if parsed.algorithm.as_str() != "argon2id" || parsed.hash.is_none() {
@@ -77,7 +83,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         s if s.starts_with("https://") => "__Host-budget",
         _ => return Err("Use an HTTPS origin or a supported local development address".into()),
     };
-    let db = SqlitePool::connect(&env::var("DATABASE_URL")?).await?;
+    let _lock = storage.lock()?;
+    storage.startup().await?;
+    let db = SqlitePool::connect(&url).await?;
     sqlx::migrate!().run(&db).await?;
     let app = App {
         db,
