@@ -57,28 +57,6 @@ restore that pre-restore file. The password remains unchanged. These commands
 also work directly on the compiled Linux or macOS binary with `DATABASE_URL`
 set. Local file access is required.
 
-### Moving an existing PostgreSQL budget
-
-The first SQLite launch starts empty. It leaves the old Docker volume untouched.
-If you have existing data, stop the app after the first launch, before entering
-anything. Back up PostgreSQL first. With the original Docker context, volume,
-and `.env.db-password` available, run from the same project directory:
-
-```sh
-export POSTGRES_PASSWORD="$(cat .env.db-password)"
-docker compose -f compose.postgres.yaml up -d --wait db
-python3 migrate_postgres.py
-docker compose -f compose.postgres.yaml stop db
-unset POSTGRES_PASSWORD
-./start.sh
-```
-
-The one-time utility requires Python 3 with SQLite 3.38+ and the previous
-four PostgreSQL migrations. It reads a consistent snapshot, copies all four
-tables in one transaction and refuses a nonempty destination. Verify the
-reported counts and monthly balances before retiring the old volume.
-Docker is only needed to access the old database.
-
 ## Money and envelopes
 
 1. If importing existing expenses already reflected in your balance, import them first.

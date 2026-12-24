@@ -13,3 +13,13 @@
 
 /ROADMAP.md
 *.db.lock
+
+# Household exports and custom SQLite filenames
+*.[cC][sS][vV]
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.sqlite.lock
+*.sqlite3.lock
+/backups/
