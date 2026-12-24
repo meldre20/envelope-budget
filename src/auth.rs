@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 #[derive(Default)]
 pub struct Sessions {
-    active: HashMap<Uuid, Instant>,
+    active: HashMap<(&'static str, Uuid), Instant>,
     attempts: VecDeque<Instant>,
 }
 
@@ -55,14 +55,36 @@ fn token(headers: &HeaderMap, name: &str) -> Option<Uuid> {
         })
 }
 
+pub fn local_host(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::HOST)?
+        .to_str()
+        .ok()
+        .filter(|host| matches!(*host, "localhost:3000" | "127.0.0.1:3000"))
+}
+
+fn cookie_name(app: &App, headers: &HeaderMap) -> &'static str {
+    // A proxy may rewrite Host. Use the validated Origin on writes and
+    // prefer the secure cookie on same-origin reads without Origin.
+    if app.allow_localhost && local_host(headers).is_some() {
+        match headers.get(header::ORIGIN) {
+            Some(origin) if origin.as_bytes().starts_with(b"http://") => return "budget_session",
+            None if token(headers, app.cookie).is_none() => return "budget_session",
+            _ => {}
+        }
+    }
+    app.cookie
+}
+
 pub async fn require(State(app): State<App>, req: Request, next: Next) -> Result<Response, Error> {
-    let id = token(req.headers(), app.cookie).ok_or(StatusCode::UNAUTHORIZED)?;
+    let name = cookie_name(&app, req.headers());
+    let id = token(req.headers(), name).ok_or(StatusCode::UNAUTHORIZED)?;
     let valid = app
         .sessions
         .lock()
         .unwrap()
         .active
-        .get(&id)
+        .get(&(name, id))
         .is_some_and(|until| *until > Instant::now());
     if !valid {
         return Err(StatusCode::UNAUTHORIZED);
@@ -75,8 +97,8 @@ pub struct Credentials {
     password: String,
 }
 
-fn cookie(app: &App, value: &str, seconds: u32) -> HeaderMap {
-    let secure = if app.cookie.starts_with("__Host-") {
+fn cookie(name: &str, value: &str, seconds: u32) -> HeaderMap {
+    let secure = if name.starts_with("__Host-") {
         "; Secure"
     } else {
         ""
@@ -86,7 +108,7 @@ fn cookie(app: &App, value: &str, seconds: u32) -> HeaderMap {
         header::SET_COOKIE,
         format!(
             "{}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}",
-            app.cookie
+            name
         )
         .parse()
         .unwrap(),
@@ -96,6 +118,7 @@ fn cookie(app: &App, value: &str, seconds: u32) -> HeaderMap {
 
 pub async fn login(
     State(app): State<App>,
+    headers: HeaderMap,
     Json(input): Json<Credentials>,
 ) -> Result<HeaderMap, Error> {
     {
@@ -125,16 +148,18 @@ pub async fn login(
     }
     let mut sessions = app.sessions.lock().unwrap();
     sessions.active.retain(|_, until| *until > Instant::now());
+    let name = cookie_name(&app, &headers);
     let id = Uuid::new_v4();
     sessions
         .active
-        .insert(id, Instant::now() + Duration::from_secs(43200));
-    Ok(cookie(&app, &id.to_string(), 43200))
+        .insert((name, id), Instant::now() + Duration::from_secs(43200));
+    Ok(cookie(name, &id.to_string(), 43200))
 }
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> HeaderMap {
-    if let Some(id) = token(&headers, app.cookie) {
-        app.sessions.lock().unwrap().active.remove(&id);
+    let name = cookie_name(&app, &headers);
+    if let Some(id) = token(&headers, name) {
+        app.sessions.lock().unwrap().active.remove(&(name, id));
     }
-    cookie(&app, "", 0)
+    cookie(name, "", 0)
 }

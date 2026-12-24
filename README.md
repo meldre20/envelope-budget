@@ -190,6 +190,24 @@ The demo uses browser storage. It never imports sample data into SQLite.
 Run `cargo test` from the root. SQLx creates an isolated SQLite test database
 for the HTTP router tests.
 
+## Use localhost alongside Tailscale Serve
+
+With Tailscale Serve forwarding HTTPS to port 3000, set these values in
+the project root's private `.env`. Replace the example hostname with the
+HTTPS hostname from `tailscale serve status`.
+
+```dotenv
+BIND_ADDR=127.0.0.1:3000
+APP_ORIGIN=https://your-device.your-tailnet.ts.net
+ALLOW_LOCALHOST=true
+```
+
+Restart `./start.sh`. Sign in separately on the HTTPS URL and on
+`http://localhost:3000` or `http://127.0.0.1:3000`. They share the same
+budget. Signing out on one address leaves other sessions active.
+Omit `ALLOW_LOCALHOST` or set it to `false` to allow only the configured
+HTTPS origin. The listener stays on loopback in either case.
+
 ## Hosting
 
 Keep the local setup private. For hosting, build the frontend with

@@ -14,6 +14,7 @@ use axum::{
 use sqlx::SqlitePool;
 use std::{
     env,
+    net::SocketAddrV4,
     sync::{Arc, Mutex},
 };
 use tower_http::services::ServeDir;
@@ -25,6 +26,7 @@ struct App {
     hash: String,
     origin: String,
     cookie: &'static str,
+    allow_localhost: bool,
     sessions: Arc<Mutex<auth::Sessions>>,
 }
 
@@ -44,19 +46,43 @@ fn allowed_origin(configured: &str, incoming: &str) -> bool {
 }
 
 async fn guard(State(app): State<App>, req: Request, next: Next) -> Result<Response, Error> {
-    let trusted = req
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|origin| allowed_origin(&app.origin, origin));
-    if req.method() != Method::GET && (!trusted || !req.headers().contains_key("x-budget")) {
-        return Err(StatusCode::FORBIDDEN);
+    if req.method() != Method::GET {
+        let origin = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|h| h.to_str().ok())
+            .ok_or(StatusCode::FORBIDDEN)?;
+        let local = app.allow_localhost
+            && auth::local_host(req.headers())
+                .is_some_and(|host| origin.strip_prefix("http://") == Some(host));
+        if !(local || allowed_origin(&app.origin, origin))
+            || !req.headers().contains_key("x-budget")
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
     }
     let mut response = next.run(req).await;
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     Ok(response)
+}
+
+fn session_cookie(bind: SocketAddrV4, origin: &str) -> Result<&'static str, &'static str> {
+    if bind.ip().is_private() && bind.port() != 0 && origin == format!("http://{bind}") {
+        return Ok("budget_session");
+    }
+    if !bind.ip().is_loopback() {
+        return Err("LAN testing requires a private IPv4 address and matching http://IP:port APP_ORIGIN. For HTTPS keep BIND_ADDR on loopback behind a TLS proxy.");
+    }
+    match origin {
+        "http://127.0.0.1:3000"
+        | "http://localhost:3000"
+        | "http://127.0.0.1:5173"
+        | "http://localhost:5173" => Ok("budget_session"),
+        s if s.starts_with("https://") => Ok("__Host-budget"),
+        _ => Err("Use an HTTPS origin or a supported local development address"),
+    }
 }
 
 #[tokio::main]
@@ -75,14 +101,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Expected Argon2id hash".into());
     }
     let origin = env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
-    let cookie = match origin.as_str() {
-        "http://127.0.0.1:3000"
-        | "http://localhost:3000"
-        | "http://127.0.0.1:5173"
-        | "http://localhost:5173" => "budget_session",
-        s if s.starts_with("https://") => "__Host-budget",
-        _ => return Err("Use an HTTPS origin or a supported local development address".into()),
-    };
+    let bind: SocketAddrV4 = env::var("BIND_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:3000".into())
+        .parse()?;
+    let cookie = session_cookie(bind, &origin)?;
+    let allow_localhost = env::var("ALLOW_LOCALHOST")
+        .unwrap_or_else(|_| "false".into())
+        .parse::<bool>()?;
+    if allow_localhost && (bind != "127.0.0.1:3000".parse()? || !origin.starts_with("https://")) {
+        return Err(
+            "ALLOW_LOCALHOST requires an HTTPS APP_ORIGIN and BIND_ADDR=127.0.0.1:3000".into(),
+        );
+    }
+    if bind.ip().is_private() {
+        eprintln!("Warning: LAN testing over HTTP exposes passwords and budget data to network interception.");
+    }
     let _lock = storage.lock()?;
     storage.startup().await?;
     let db = SqlitePool::connect(&url).await?;
@@ -92,11 +125,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hash,
         origin,
         cookie,
+        allow_localhost,
         sessions: Default::default(),
     };
     let router = routes(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    println!("Listening on http://127.0.0.1:3000");
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    println!("Listening on http://{bind}");
     axum::serve(listener, router).await?;
     Ok(())
 }

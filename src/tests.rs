@@ -23,6 +23,7 @@ async fn send(
         .method(if body.is_null() { "GET" } else { "POST" })
         .header("content-type", "application/json")
         .header("x-budget", "1")
+        .header("host", origin.split_once("://").unwrap().1)
         .header("origin", origin)
         .header("cookie", cookie)
         .body(Body::from(body.to_string()))
@@ -52,6 +53,7 @@ async fn private_budget(db: SqlitePool) {
         hash,
         origin: ORIGIN.into(),
         cookie: "budget_session",
+        allow_localhost: false,
         sessions: Default::default(),
     });
     let envelope = json!({"name":"Food","amount":0,"month":"2026-02"});
@@ -291,6 +293,7 @@ async fn local_sign_in() {
         hash,
         origin: ORIGIN.into(),
         cookie: "budget_session",
+        allow_localhost: false,
         sessions: Default::default(),
     });
     send(&router, "imports/goodbudget", json!([]), "", ORIGIN, 401).await;
@@ -358,6 +361,7 @@ async fn validate_local_export() {
         hash,
         origin: ORIGIN.into(),
         cookie: "budget_session",
+        allow_localhost: false,
         sessions: Default::default(),
     });
     let login = send(
@@ -404,6 +408,7 @@ async fn history_does_not_reset_balances(db: SqlitePool) {
         hash: String::new(),
         origin: ORIGIN.into(),
         cookie: "budget_session",
+        allow_localhost: false,
         sessions: Default::default(),
     };
     async fn snapshot(app: &App, month: &str) -> Value {
@@ -467,6 +472,7 @@ async fn manage_envelopes(db: SqlitePool) {
         hash,
         origin: ORIGIN.into(),
         cookie: "budget_session",
+        allow_localhost: false,
         sessions: Default::default(),
     });
     let login = send(
@@ -665,4 +671,109 @@ async fn manage_envelopes(db: SqlitePool) {
     let recreated = read(&router, cookie).await;
     assert_ne!(recreated["envelopes"][5]["id"], 4);
     assert_eq!(recreated["funds"], 90000);
+}
+
+#[test]
+fn lan_requires_an_exact_private_address() {
+    let bind = "192.168.0.97:3000".parse().unwrap();
+    let origin = "http://192.168.0.97:3000";
+    assert_eq!(session_cookie(bind, origin), Ok("budget_session"));
+    assert!(!allowed_origin(origin, ORIGIN));
+    assert!(session_cookie(bind, ORIGIN).is_err());
+    assert!(session_cookie(bind, "https://192.168.0.97:3000").is_err());
+    for addr in ["0.0.0.0:3000", "203.0.113.1:3000"] {
+        assert!(session_cookie(addr.parse().unwrap(), &format!("http://{addr}")).is_err());
+    }
+    assert_eq!(
+        session_cookie(
+            "127.0.0.1:3000".parse().unwrap(),
+            "https://budget.example.org"
+        ),
+        Ok("__Host-budget")
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn hosted_and_local_sessions(db: SqlitePool) {
+    let hosted = "https://budget.example.org";
+    let local = "http://localhost:3000";
+    let mut app = App {
+        db,
+        hash: Argon2::default()
+            .hash_password(b"test", &SaltString::generate(&mut rand_core::OsRng))
+            .unwrap()
+            .to_string(),
+        origin: hosted.into(),
+        cookie: "__Host-budget",
+        allow_localhost: false,
+        sessions: Default::default(),
+    };
+    let login = json!({"password":"test"});
+    send(&routes(app.clone()), "login", login.clone(), "", local, 403).await;
+    app.allow_localhost = true;
+    let router = routes(app);
+    for origin in [
+        "http://localhost:5173",
+        "http://localhost.example.org:3000",
+        "https://other.example.org",
+    ] {
+        send(&router, "login", login.clone(), "", origin, 403).await;
+    }
+    let mut cookies = Vec::new();
+    for origin in [hosted, local, ORIGIN] {
+        let response = send(&router, "login", login.clone(), "", origin, 200).await;
+        let header = response.headers()["set-cookie"].to_str().unwrap();
+        assert_eq!(header.contains("; Secure"), origin == hosted);
+        assert!(header.starts_with(if origin == hosted {
+            "__Host-budget="
+        } else {
+            "budget_session="
+        }));
+        let cookie = header.split(';').next().unwrap();
+        let request = HttpRequest::builder()
+            .uri("/api/budget/2026-02")
+            .header("host", origin.split_once("://").unwrap().1)
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.clone().oneshot(request).await.unwrap().status(), 200);
+        cookies.push(cookie.to_owned());
+    }
+    let envelope = json!({"name":"Food","amount":0,"month":"2026-02"});
+    send(
+        &router,
+        "envelopes",
+        envelope.clone(),
+        &cookies[1],
+        hosted,
+        401,
+    )
+    .await;
+    send(&router, "envelopes", envelope, &cookies[1], local, 201).await;
+    let result = send(&router, "logout", json!({}), &cookies[1], local, 200).await;
+    assert!(result.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .starts_with("budget_session=;"));
+    send(
+        &router,
+        "budget/2026-02",
+        Value::Null,
+        &cookies[1],
+        local,
+        401,
+    )
+    .await;
+    let response = send(
+        &router,
+        "budget/2026-02",
+        Value::Null,
+        &cookies[0],
+        hosted,
+        200,
+    )
+    .await;
+    let data: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(data["envelopes"][0]["name"], "Food");
 }
