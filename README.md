@@ -5,8 +5,11 @@ SQLite. Cash and envelope balances carry forward across months. Enter your avail
 
 ## Start locally
 
-Install Rust and Cargo, a C compiler, Node.js and npm, and Bash.
-SQLite is bundled with the Rust driver. Run from the repository root.
+On Linux or macOS, install stable Rust with Cargo, a C compiler, Node.js
+24 or later with npm, and Bash. The release checks use Rust 1.92 locally
+and the stable toolchain in CI. SQLite is bundled with the Rust driver.
+Run the following command from the repository root. The first build needs
+network access to download dependencies.
 
 ```sh
 ./start.sh
@@ -21,6 +24,25 @@ The script saves the password hash in `.env.owner-hash`. SQLite creates
 `budget.db` in the project root and SQLx applies migrations on startup.
 Both files are ignored by Git. Stop with Ctrl+C. Run
 `./start.sh --reset-password` with the app stopped to change the password.
+
+### Configuration and updates
+
+The defaults work without a configuration file. For local overrides, copy
+`.env.example` to `.env` if one doesn't already exist. Only use trusted
+settings because `start.sh` sources this file as Bash. Its values take
+precedence over variables set in your terminal.
+
+- `BIND_ADDR` defaults to `127.0.0.1:3000`. Keep this for local use or HTTPS proxying.
+- `APP_ORIGIN` is the browser address including scheme and any nonstandard port, with no trailing slash.
+- `ALLOW_LOCALHOST` defaults to `false`. Enable it for [local access alongside HTTPS](#use-localhost-alongside-tailscale-serve).
+- `DATABASE_URL` defaults to `sqlite://budget.db?mode=rwc`. Use a local disk and an existing parent directory. Keep live databases out of file sync folders.
+- `BUDGET_BACKUP_DIR` selects the private snapshot directory described below.
+
+Before updating, make a manual backup. Stop the app, pull the new code,
+then run `./start.sh` again. Startup uses both lockfiles and runs `npm ci`
+when the frontend manifests, Node version or platform change. Git transfers
+code only. To access one budget on multiple devices, connect them to the
+same running server.
 
 ### Back up and restore SQLite
 
@@ -158,19 +180,37 @@ Restart the app after upgrades to apply migrations. Run CSV tests with
 
 ## Development and tests
 
-For live reload, start the API with
+For live reload, first comment out conflicting `APP_ORIGIN`, `BIND_ADDR`
+and `ALLOW_LOCALHOST` overrides in `.env`. Start the API with
 `APP_ORIGIN=http://127.0.0.1:5173 ./start.sh`, then run
 `cd frontend && npm run dev` in a second terminal. Open http://127.0.0.1:5173.
 Vite proxies /api to Rust. To view the separate offline demo, run
 `npm run preview` in frontend and open dist/preview.html as a local file.
 The demo uses browser storage. It never imports sample data into SQLite.
 
-Run `cargo test` from the root. SQLx creates an isolated SQLite test database
-for the HTTP router tests.
+Run the same checks as CI from the repository root. The Rust checks need
+rustfmt and Clippy. SQLx runs the router tests on isolated SQLite databases.
+
+```sh
+bash -n start.sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked --release
+(cd frontend && npm ci && node --test *.test.mjs && npm run build)
+```
+
+The optional CSV validation test is skipped by default. To include it, run
+`GOODBUDGET_CSV=/path/to/sample.csv cargo test --locked -- --include-ignored`.
+Keep private exports outside the checkout. When changing frontend dependencies,
+commit both `package.json` and `package-lock.json`.
 
 ## Use localhost alongside Tailscale Serve
 
-With Tailscale Serve forwarding HTTPS to port 3000, set these values in
+On a machine already connected to your tailnet, run
+`tailscale serve --bg 3000` with administrator privileges if required.
+Check the forwarding destination with `tailscale serve status`.
+Set these values in
 the project root's private `.env`. Replace the example hostname with the
 HTTPS hostname from `tailscale serve status`.
 
@@ -186,10 +226,17 @@ budget. Signing out on one address leaves other sessions active.
 Omit `ALLOW_LOCALHOST` or set it to `false` to allow only the configured
 HTTPS origin. The listener stays on loopback in either case.
 
+## Troubleshooting
+
+- **Sign-in rejected** — Compare the browser address with `APP_ORIGIN`, including the scheme and port. Restart after editing `.env`. For local sign-in alongside HTTPS, enable `ALLOW_LOCALHOST`.
+- **Address already in use** — Stop the other server before starting a second instance. Keep one server per database.
+- **Missing frontend packages** — Run `(cd frontend && npm ci --include=dev)` and retry `./start.sh`. Check the Node version with `node -v`.
+- **Unexpected empty budget** — Stop the app and check `DATABASE_URL` before entering data. A new file path creates a new budget. Check `./start.sh backups` using the original database and backup settings.
+
 ## Hosting
 
 Keep the local setup private. For hosting, build the frontend with
-`cd frontend && npm install && npm run build`. Run `cargo build --release`
+`cd frontend && npm ci --include=dev && npm run build`. Run `cargo build --locked --release`
 from the repository root. Supply the following environment variables to
 the server through a secret manager or protected service configuration.
 
