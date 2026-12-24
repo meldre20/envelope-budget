@@ -1,3 +1,4 @@
+import {setupStep} from './setup'
 import {ManageEnvelope} from './ManageEnvelope'
 import {SpendingChart,color} from './SpendingChart'
 import {DeleteTransactions} from './DeleteTransactions'
@@ -192,6 +193,13 @@ export function App(){
     setDeleting(null);setEditing(null)
     setSelected(new Set())
   }
+  const step=setupStep(cash,limits,lifetime)
+  const guide=step&&{
+    balance:['Set your starting balance','Enter the money you have available today, including anything already set aside.','Set balance'],
+    envelope:['Create your first envelope','Choose a spending category, like Groceries. You can add more at any time.','Add envelope'],
+    assign:['Set money aside',`You have ${money(cash??0)} available. Choose how much to put in each envelope. You can leave some unassigned.`,'Assign money'],
+    purchase:['Record your first purchase','When you buy something, enter the merchant, amount and date. Pick the envelope to spend from.','Add transaction']
+  }[step]
   const monthPicker=<div className="periodControls">
     <button className="thisMonth" disabled={!offset} onClick={()=>navigate(0)}>This month</button>
     <div className="month"><button aria-label="Previous month" onClick={()=>navigate(offset-1)}><ChevronLeft/></button><span aria-live="polite">{label}</span><button aria-label="Next month" onClick={()=>navigate(offset+1)}><ChevronRight/></button></div>
@@ -211,8 +219,18 @@ export function App(){
       {logoutError&&<p role="alert">Sign out failed. Please retry.</p>}
       <section className="heading"><h1>{pages[page]}</h1>
         {page===2&&monthPicker}
-        {action(page!==1 && names.length>0)}
+        {(page!==0||!guide)&&action(page!==1 && names.length>0)}
       </section>
+      {page===0&&guide&&<section className="setup" aria-labelledby="setup-title">
+        <div>
+          <h2 id="setup-title">{guide[0]}</h2>
+          <p>{guide[1]}</p>
+        </div>
+        <button className="primary" onClick={()=>{
+          if(step==='balance'||step==='assign')setFunding(true)
+          else open(step==='purchase')
+        }}>{guide[2]}<ArrowRight aria-hidden="true"/></button>
+      </section>}
       {page===1&&<article className="fundBar">
         <div>Money I have<b>{cash===null?'Not set':money(cash)}</b></div>
         <div>Left to assign<b className={(unassigned??0)<0?'negative':''}>{unassigned===null?'—':money(unassigned)}</b></div>
@@ -223,11 +241,14 @@ export function App(){
       <div className={page?'':'grid'}>
         {!page&&<>
           <article className="hero"><Landscape/><div className="balance">Money I have<b>{cash===null?'Not set':money(cash)}</b></div>
-          {assign}
+          {step!=='balance'&&step!=='assign'&&assign}
           <div className="numbers"><div>Left to assign<b className={(unassigned??0)<0?'negative':''}>{unassigned===null?'—':money(unassigned)}</b></div><div>In envelopes<b>{money(assigned)}</b></div></div></article>
         </>}
         {page!==2&&<article className="liveEnvelopes"><h2>Envelope balances{!page&&<button onClick={()=>go(1)}>View all <ArrowRight/></button>}</h2>
-          {!names.length&&<p>Add an envelope to start assigning money.</p>}
+          {!names.length&&<p>Envelopes show how much you have left for each category. Your balances carry over each month.</p>}
+          {!page&&(step==='balance'||step==='assign')&&<button className="setupLink" onClick={()=>open(names.length>0)}>
+            <Plus/>Add {names.length?'transaction':'envelope'}
+          </button>}
           <div className={page?'':'shortList'}>{names.map((n,i)=><div className="liveRow" key={i}>
             {badge(i)}<span>{n}</span><b className={remaining[i]<0?'negative':''}>{money(remaining[i])}</b>
             {page===1&&<button className="manageButton" aria-label={'Manage '+n} onClick={()=>setManaging(i)}><Pencil/>Manage</button>}
@@ -284,16 +305,18 @@ export function App(){
       history={demo?demoEntries.some(entry=>entry.id===managing):server.envelopes[managing].history}
       close={()=>setManaging(null)} submit={name=>manageEnvelope(managing,name)}/>}
     {funding&&<Funding cash={cash} names={names} remaining={remaining} used={used} close={()=>setFunding(false)} save={fund}/>}
-    <dialog ref={dialog} aria-labelledby="create-title" onCancel={e=>{if(saving)e.preventDefault()}}><form key={String(expense)+period+page} onSubmit={async event=>{
+    <dialog ref={dialog} aria-labelledby="create-title" onCancel={e=>{if(saving)e.preventDefault()}}><form key={String(expense)+period+page} onInput={()=>setCreateError('')} onSubmit={async event=>{
       event.preventDefault()
       const data=new FormData(event.currentTarget)
       const name=String(data.get('name')).trim()
       const date=String(data.get('posted')??'')
       const destination=expense?targetMonth(date.slice(0,7)):null
       const amount=expense?cents(String(data.get('amount'))):0
+      if(expense&&(!Number.isSafeInteger(amount)||amount<=0))return setCreateError('Enter a positive amount with up to two decimal places.')
       if(!expense&&names.some(n=>n.toLowerCase()===name.toLowerCase()))return setCreateError('This envelope already exists.')
       if(!demo){
         if(saving)return
+        setCreateError('')
         setSaving(true)
         const payload={month:expense?date.slice(0,7):period,name,amount}
         try {
@@ -329,9 +352,9 @@ export function App(){
       event.currentTarget.reset()
     }}>
       <h2 id="create-title">Add {expense?'transaction':'envelope'}<button type="button" aria-label="Close" disabled={saving} onClick={()=>dialog.current?.close()}><X/></button></h2>
-      <p>{expense?'Record a purchase':'Shared across all months'}{demo?' · Saved in this browser only':''}</p>
+      <p>{expense?'This purchase reduces your cash and the selected envelope balance.':'Shared across all months'}{demo?' · Saved in this browser only':''}</p>
       {!expense&&<p>New envelopes start empty. Use Assign money to fill them from your balance.</p>}
-      <label>{expense?'Merchant':'Envelope name'}<input name="name" required pattern=".*\S.*" maxLength={expense?45:256}/></label>
+      <label>{expense?'Merchant':'Envelope name'}<input name="name" placeholder={expense?'e.g. Corner Market':'e.g. Groceries'} required pattern=".*\S.*" maxLength={expense?45:256}/></label>
       {expense&&<label>Expense ($)<input name="amount" type="number" inputMode="decimal" min=".01" max="99999999" step=".01" required/></label>}
       {expense&&<><label>Envelope<select name="id">{names.map((n,i)=><option key={i} value={i}>{n}</option>)}</select></label>
       <label>Date<input type="date" name="posted" min="1000-01-01" max="9999-12-31" defaultValue={page===2&&offset?period+'-01':targetDate} required/></label></>}

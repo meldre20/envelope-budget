@@ -30,11 +30,12 @@ export function Funding({cash,names,used,remaining,close,save}:Props){
     <form onSubmit={async event=>{
       event.preventDefault()
       if(pending||!Number.isFinite(left)||left<0)return
+      setError('')
       setPending(true)
       try{await save(cents(balance),amounts)}
       catch(e){setError((e as Error).message);setPending(false)}
     }}>
-      <h2 id="fund-title">Assign money<button disabled={pending} type="button" onClick={close} aria-label="Close"><X/></button></h2>
+      <h2 id="fund-title">{cash===null?'Set balance':'Assign money'}<button disabled={pending} type="button" onClick={close} aria-label="Close"><X/></button></h2>
       <p>Enter what you have now, after expenses already recorded. Include money already in your envelopes.</p>
       <label>Money I have ($)
         <input autoFocus required type="number" inputMode="decimal" min="0" max="99999999" step=".01" placeholder="0.00" value={balance} onChange={e=>setBalance(e.target.value)}/>
@@ -51,9 +52,10 @@ export function Funding({cash,names,used,remaining,close,save}:Props){
           <input type="number" inputMode="decimal" aria-label={name+' remaining dollars'} min={Math.min(0,remaining[i])/100} step=".01" max="99999999" placeholder="0.00" value={values[i]} onFocus={e=>e.target.select()} onChange={e=>update(i,e.target.value)}/>
         </label>)}
       </div>
+      {balance!==''&&!Number.isFinite(left)&&<p role="alert">Enter dollar amounts with up to two decimal places.</p>}
       {left<0&&<p role="alert">Reduce your assignments by {money(-left)} to match your balance.</p>}
       {error&&<p role="alert">{error}</p>}
-      <button className="primary" disabled={pending||!Number.isFinite(left)||left<0}>{pending?'Saving…':'Save balance and assignments'}</button>
+      <button className="primary" disabled={pending||!Number.isFinite(left)||left<0}>{pending?'Saving…':names.length?'Save balance and assignments':'Save balance'}</button>
     </form>
   </dialog>
 }
